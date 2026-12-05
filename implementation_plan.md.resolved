@@ -1,0 +1,96 @@
+# Attendance Regularisation + Manual OT Entry Tab
+
+Add a new **Attendance Regularisation** tab to the HR Dashboard with two sub-sections:
+1. **Attendance Regularisation** — HR corrects/adjusts employee punch records (clock-in, clock-out, status)
+2. **Manual OT Entry** — HR enters daily OT hours per employee (mirrors Deeproots [eOvertime.aspx](file:///D:/Deeproots/Page%20Live/eOvertime.aspx))
+
+## Proposed Changes
+
+### Database
+
+#### [NEW] `attendance_regularisation` table in `ves_hrms`
+
+| Column | Type | Purpose |
+|--------|------|---------|
+| id | INT IDENTITY | Primary key |
+| employee_id | NVARCHAR(50) | Employee number |
+| date | DATE | Date to regularise |
+| original_clock_in | TIME | Before correction |
+| original_clock_out | TIME | Before correction |
+| corrected_clock_in | TIME | New clock-in |
+| corrected_clock_out | TIME | New clock-out |
+| corrected_status | NVARCHAR(20) | Present/Absent/Half Day/On Duty |
+| reason | NVARCHAR(500) | Justification |
+| applied_by | NVARCHAR(100) | HR username |
+| created_at | DATETIME2 | Timestamp |
+
+#### [NEW] `ot_entries` table in `ves_hrms`
+
+| Column | Type | Purpose |
+|--------|------|---------|
+| id | INT IDENTITY | Primary key |
+| employee_id | NVARCHAR(50) | Employee number |
+| date | DATE | OT date |
+| ot_hours | DECIMAL(5,2) | Regular OT hours |
+| holiday_ot_hours | DECIMAL(5,2) | Holiday OT hours |
+| shift_name | NVARCHAR(50) | Shift at time of entry |
+| entered_by | NVARCHAR(100) | HR username |
+| created_at | DATETIME2 | Timestamp |
+
+---
+
+### Backend
+
+#### [MODIFY] [app.py](file:///D:/HRApplicaiton/GLA_HR_Applications/app.py)
+
+Add 5 new endpoints before the canteen/history route (~line 7014):
+
+| Endpoint | Method | Purpose |
+|----------|--------|---------|
+| `/api/hr/attendance-regularisation` | GET | List regularisation records with filters |
+| `/api/hr/attendance-regularisation` | POST | Apply correction to attendance record |
+| `/api/hr/ot-entry` | GET | List OT entries by date range |
+| `/api/hr/ot-entry` | POST | Save OT hours for employees |
+| `/api/hr/ot-entry/<id>` | DELETE | Delete an OT entry |
+
+---
+
+### Frontend
+
+#### [NEW] [AttendanceRegularisation.js](file:///D:/HRApplicaiton/GLA_HR_Applications/frontend/src/components/AttendanceRegularisation.js)
+
+Two sub-tabs within the component:
+
+**Sub-tab 1: Attendance Regularisation**
+- Date picker + Employee search (ID or name)
+- Shows employee's punch records for selected date
+- Form to correct clock-in, clock-out, status
+- Reason field (mandatory)
+- "Apply Correction" button → updates [attendance](file:///D:/HRApplicaiton/GLA_HR_Applications/app.py#3467-3558) table + logs to `attendance_regularisation`
+- History table of past regularisations
+
+**Sub-tab 2: Manual OT Entry**  
+- Date picker + Department filter
+- "Load Employees" button → shows grid of employees with shift info
+- Editable columns: OT Hours, Holiday OT Hours
+- "Save OT" button → bulk saves entries
+- History table of past OT entries with delete option
+
+#### [MODIFY] [HRDashboard.js](file:///D:/HRApplicaiton/GLA_HR_Applications/frontend/src/pages/HRDashboard.js)
+
+- Import `AttendanceRegularisation` component
+- Add tab entry: `{ id: 'attendance-regularisation', name: 'Attendance Regularisation', icon: 'fas fa-user-clock' }`
+- Add render block: `{activeTab === 'attendance-regularisation' && (<AttendanceRegularisation />)}`
+
+## Verification Plan
+
+### Automated Tests
+- Start backend, hit `/api/hr/attendance-regularisation` and `/api/hr/ot-entry` via curl
+- Verify database tables created correctly
+- Test create, read, delete operations
+
+### Manual Verification
+- Launch frontend, navigate to new tab
+- Apply a test attendance correction
+- Enter OT hours for test employees
+- Verify entries appear in history tables

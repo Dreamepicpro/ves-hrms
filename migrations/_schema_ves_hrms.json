@@ -1,0 +1,2330 @@
+{
+  "database": "ves_hrms",
+  "tables": {
+    "attendance": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "employee_id",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "date",
+        "type": "date",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "clock_in",
+        "type": "time",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 4
+      },
+      {
+        "column": "clock_out",
+        "type": "time",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 5
+      },
+      {
+        "column": "status",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": "('Present')",
+        "pos": 6
+      },
+      {
+        "column": "hours_worked",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 7
+      },
+      {
+        "column": "notes",
+        "type": "nvarchar",
+        "max_len": 500,
+        "nullable": "YES",
+        "default": null,
+        "pos": 8
+      },
+      {
+        "column": "created_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 9
+      },
+      {
+        "column": "updated_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 10
+      }
+    ],
+    "attendance_regularisation": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "employee_id",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "date",
+        "type": "date",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "original_clock_in",
+        "type": "time",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 4
+      },
+      {
+        "column": "original_clock_out",
+        "type": "time",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 5
+      },
+      {
+        "column": "corrected_clock_in",
+        "type": "time",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 6
+      },
+      {
+        "column": "corrected_clock_out",
+        "type": "time",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 7
+      },
+      {
+        "column": "original_status",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 8
+      },
+      {
+        "column": "corrected_status",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 9
+      },
+      {
+        "column": "corrected_hours_worked",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 10
+      },
+      {
+        "column": "reason",
+        "type": "nvarchar",
+        "max_len": 500,
+        "nullable": "NO",
+        "default": null,
+        "pos": 11
+      },
+      {
+        "column": "applied_by",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "NO",
+        "default": null,
+        "pos": 12
+      },
+      {
+        "column": "created_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 13
+      }
+    ],
+    "audit_logs": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "user_id",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "action",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "NO",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "details",
+        "type": "nvarchar",
+        "max_len": -1,
+        "nullable": "YES",
+        "default": null,
+        "pos": 4
+      },
+      {
+        "column": "ip_address",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 5
+      },
+      {
+        "column": "user_agent",
+        "type": "nvarchar",
+        "max_len": 500,
+        "nullable": "YES",
+        "default": null,
+        "pos": 6
+      },
+      {
+        "column": "timestamp",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 7
+      }
+    ],
+    "blood_groups": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "blood_group_name",
+        "type": "nvarchar",
+        "max_len": 10,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "description",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 3
+      }
+    ],
+    "canteen_logs": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "employee_id",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "date",
+        "type": "date",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "time",
+        "type": "time",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 4
+      },
+      {
+        "column": "shift",
+        "type": "nvarchar",
+        "max_len": 10,
+        "nullable": "YES",
+        "default": null,
+        "pos": 5
+      },
+      {
+        "column": "meal_type",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 6
+      },
+      {
+        "column": "status",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 7
+      },
+      {
+        "column": "rejection_reason",
+        "type": "nvarchar",
+        "max_len": 255,
+        "nullable": "YES",
+        "default": null,
+        "pos": 8
+      },
+      {
+        "column": "created_at",
+        "type": "datetime",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 9
+      },
+      {
+        "column": "amount",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 10
+      },
+      {
+        "column": "is_ot_meal",
+        "type": "bit",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 11
+      },
+      {
+        "column": "employee_name",
+        "type": "nvarchar",
+        "max_len": 200,
+        "nullable": "YES",
+        "default": null,
+        "pos": 12
+      },
+      {
+        "column": "employee_category",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 13
+      }
+    ],
+    "departments": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "dept_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "dept_name",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "NO",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "dept_short",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 4
+      },
+      {
+        "column": "description",
+        "type": "nvarchar",
+        "max_len": 255,
+        "nullable": "YES",
+        "default": null,
+        "pos": 5
+      }
+    ],
+    "designations": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "designation_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "designation_name",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "NO",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "description",
+        "type": "nvarchar",
+        "max_len": 255,
+        "nullable": "YES",
+        "default": null,
+        "pos": 4
+      }
+    ],
+    "divisions": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "division_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "division_name",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "NO",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "dept_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 4
+      },
+      {
+        "column": "description",
+        "type": "nvarchar",
+        "max_len": 255,
+        "nullable": "YES",
+        "default": null,
+        "pos": 5
+      }
+    ],
+    "employee_documents": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "employee_id",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "document_type",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "NO",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "document_name",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 4
+      },
+      {
+        "column": "file_path",
+        "type": "nvarchar",
+        "max_len": 255,
+        "nullable": "YES",
+        "default": null,
+        "pos": 5
+      },
+      {
+        "column": "uploaded_by",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 6
+      },
+      {
+        "column": "uploaded_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 7
+      },
+      {
+        "column": "approval_status",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": "('Pending')",
+        "pos": 8
+      },
+      {
+        "column": "approved_by",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 9
+      },
+      {
+        "column": "approved_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 10
+      },
+      {
+        "column": "notes",
+        "type": "nvarchar",
+        "max_len": 500,
+        "nullable": "YES",
+        "default": null,
+        "pos": 11
+      }
+    ],
+    "holidays": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "holiday_date",
+        "type": "date",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "holiday_name",
+        "type": "varchar",
+        "max_len": 200,
+        "nullable": "NO",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "day_of_week",
+        "type": "varchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 4
+      },
+      {
+        "column": "year",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 5
+      },
+      {
+        "column": "created_at",
+        "type": "datetime",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 6
+      }
+    ],
+    "leave_applications": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "employee_id",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "leave_type",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "NO",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "start_date",
+        "type": "date",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 4
+      },
+      {
+        "column": "end_date",
+        "type": "date",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 5
+      },
+      {
+        "column": "total_days",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 6
+      },
+      {
+        "column": "reason",
+        "type": "nvarchar",
+        "max_len": 500,
+        "nullable": "YES",
+        "default": null,
+        "pos": 7
+      },
+      {
+        "column": "status",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": "('Pending')",
+        "pos": 8
+      },
+      {
+        "column": "applied_on",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 9
+      },
+      {
+        "column": "reviewed_by",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 10
+      },
+      {
+        "column": "reviewed_on",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 11
+      },
+      {
+        "column": "reviewer_comments",
+        "type": "nvarchar",
+        "max_len": 500,
+        "nullable": "YES",
+        "default": null,
+        "pos": 12
+      },
+      {
+        "column": "created_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 13
+      },
+      {
+        "column": "is_half_day",
+        "type": "bit",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 14
+      },
+      {
+        "column": "half_day_session",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 15
+      }
+    ],
+    "leave_balances": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "employee_id",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "leave_year",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "casual_leave",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((12))",
+        "pos": 4
+      },
+      {
+        "column": "sick_leave",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((12))",
+        "pos": 5
+      },
+      {
+        "column": "earned_leave",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((15))",
+        "pos": 6
+      },
+      {
+        "column": "maternity_leave",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 7
+      },
+      {
+        "column": "paternity_leave",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 8
+      },
+      {
+        "column": "comp_off",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 9
+      },
+      {
+        "column": "created_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 10
+      },
+      {
+        "column": "updated_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 11
+      },
+      {
+        "column": "carried_forward",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 12
+      },
+      {
+        "column": "carry_forward_expiry",
+        "type": "date",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 13
+      },
+      {
+        "column": "el_total",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((12))",
+        "pos": 14
+      },
+      {
+        "column": "el_used",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 15
+      },
+      {
+        "column": "el_available",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((12))",
+        "pos": 16
+      },
+      {
+        "column": "carry_forward_days",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 17
+      }
+    ],
+    "leave_history": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "employee_id",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "application_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "action_type",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "NO",
+        "default": null,
+        "pos": 4
+      },
+      {
+        "column": "action_by",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 5
+      },
+      {
+        "column": "action_date",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 6
+      },
+      {
+        "column": "leave_days",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 7
+      },
+      {
+        "column": "balance_before",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 8
+      },
+      {
+        "column": "balance_after",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 9
+      },
+      {
+        "column": "remarks",
+        "type": "nvarchar",
+        "max_len": 500,
+        "nullable": "YES",
+        "default": null,
+        "pos": 10
+      },
+      {
+        "column": "created_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 11
+      },
+      {
+        "column": "leave_year",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 12
+      },
+      {
+        "column": "leave_type",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 13
+      }
+    ],
+    "master_branches": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "branch_name",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "branch_code",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "address",
+        "type": "nvarchar",
+        "max_len": 500,
+        "nullable": "YES",
+        "default": null,
+        "pos": 4
+      },
+      {
+        "column": "is_active",
+        "type": "bit",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((1))",
+        "pos": 5
+      },
+      {
+        "column": "created_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 6
+      }
+    ],
+    "master_departments": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "dept_name",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "dept_code",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "description",
+        "type": "nvarchar",
+        "max_len": 255,
+        "nullable": "YES",
+        "default": null,
+        "pos": 4
+      },
+      {
+        "column": "is_active",
+        "type": "bit",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((1))",
+        "pos": 5
+      },
+      {
+        "column": "created_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 6
+      }
+    ],
+    "master_designations": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "designation_name",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "designation_code",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "category",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 4
+      },
+      {
+        "column": "description",
+        "type": "nvarchar",
+        "max_len": 255,
+        "nullable": "YES",
+        "default": null,
+        "pos": 5
+      },
+      {
+        "column": "is_active",
+        "type": "bit",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((1))",
+        "pos": 6
+      },
+      {
+        "column": "created_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 7
+      }
+    ],
+    "master_divisions": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "division_name",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "division_code",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "description",
+        "type": "nvarchar",
+        "max_len": 255,
+        "nullable": "YES",
+        "default": null,
+        "pos": 4
+      },
+      {
+        "column": "is_active",
+        "type": "bit",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((1))",
+        "pos": 5
+      },
+      {
+        "column": "created_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 6
+      }
+    ],
+    "meal_tokens": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "employee_id",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "token_date",
+        "type": "date",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "shift",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 4
+      },
+      {
+        "column": "meal_type",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 5
+      },
+      {
+        "column": "status",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": "('Issued')",
+        "pos": 6
+      },
+      {
+        "column": "redeemed_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 7
+      },
+      {
+        "column": "generated_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 8
+      },
+      {
+        "column": "amount",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 9
+      },
+      {
+        "column": "is_ot_meal",
+        "type": "bit",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 10
+      }
+    ],
+    "ot_entries": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "employee_id",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "date",
+        "type": "date",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "ot_hours",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 4
+      },
+      {
+        "column": "holiday_ot_hours",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 5
+      },
+      {
+        "column": "shift_name",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 6
+      },
+      {
+        "column": "entered_by",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "NO",
+        "default": null,
+        "pos": 7
+      },
+      {
+        "column": "created_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 8
+      }
+    ],
+    "payroll": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "employee_id",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "month",
+        "type": "nvarchar",
+        "max_len": 7,
+        "nullable": "NO",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "basic_salary",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 4
+      },
+      {
+        "column": "allowances",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 5
+      },
+      {
+        "column": "overtime_pay",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 6
+      },
+      {
+        "column": "deductions",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 7
+      },
+      {
+        "column": "net_pay",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 8
+      },
+      {
+        "column": "worked_days",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 9
+      },
+      {
+        "column": "leave_days",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 10
+      },
+      {
+        "column": "processed_by",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 11
+      },
+      {
+        "column": "processed_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 12
+      }
+    ],
+    "Punch_Tym": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "emp_id",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "punch_date",
+        "type": "date",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "punch_time",
+        "type": "time",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 4
+      },
+      {
+        "column": "punch_type",
+        "type": "nvarchar",
+        "max_len": 10,
+        "nullable": "YES",
+        "default": null,
+        "pos": 5
+      },
+      {
+        "column": "device_id",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 6
+      },
+      {
+        "column": "created_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 7
+      }
+    ],
+    "users": [
+      {
+        "column": "id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "NO",
+        "default": null,
+        "pos": 1
+      },
+      {
+        "column": "employee_id",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "NO",
+        "default": null,
+        "pos": 2
+      },
+      {
+        "column": "username",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "NO",
+        "default": null,
+        "pos": 3
+      },
+      {
+        "column": "email",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 4
+      },
+      {
+        "column": "password_hash",
+        "type": "nvarchar",
+        "max_len": 255,
+        "nullable": "NO",
+        "default": null,
+        "pos": 5
+      },
+      {
+        "column": "full_name",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "NO",
+        "default": null,
+        "pos": 6
+      },
+      {
+        "column": "role",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": "('Employee')",
+        "pos": 7
+      },
+      {
+        "column": "employee_category",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 8
+      },
+      {
+        "column": "shift",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 9
+      },
+      {
+        "column": "department",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 10
+      },
+      {
+        "column": "position",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 11
+      },
+      {
+        "column": "division",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 12
+      },
+      {
+        "column": "hire_date",
+        "type": "date",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 13
+      },
+      {
+        "column": "salary",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 14
+      },
+      {
+        "column": "phone",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 15
+      },
+      {
+        "column": "address",
+        "type": "nvarchar",
+        "max_len": 500,
+        "nullable": "YES",
+        "default": null,
+        "pos": 16
+      },
+      {
+        "column": "emergency_contact",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 17
+      },
+      {
+        "column": "leave_balance",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((12))",
+        "pos": 18
+      },
+      {
+        "column": "is_active",
+        "type": "bit",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((1))",
+        "pos": 19
+      },
+      {
+        "column": "account_status",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": "('Active')",
+        "pos": 20
+      },
+      {
+        "column": "active_session_id",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 21
+      },
+      {
+        "column": "gender",
+        "type": "nvarchar",
+        "max_len": 10,
+        "nullable": "YES",
+        "default": null,
+        "pos": 22
+      },
+      {
+        "column": "date_of_birth",
+        "type": "date",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 23
+      },
+      {
+        "column": "blood_group_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 24
+      },
+      {
+        "column": "marital_status",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 25
+      },
+      {
+        "column": "address_type",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": "('Current')",
+        "pos": 26
+      },
+      {
+        "column": "address_line2",
+        "type": "nvarchar",
+        "max_len": 255,
+        "nullable": "YES",
+        "default": null,
+        "pos": 27
+      },
+      {
+        "column": "city",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 28
+      },
+      {
+        "column": "pincode",
+        "type": "nvarchar",
+        "max_len": 10,
+        "nullable": "YES",
+        "default": null,
+        "pos": 29
+      },
+      {
+        "column": "designation_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 30
+      },
+      {
+        "column": "reporting_to_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 31
+      },
+      {
+        "column": "reporting_manager_name",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 32
+      },
+      {
+        "column": "branch_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 33
+      },
+      {
+        "column": "branch_name",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 34
+      },
+      {
+        "column": "branch_code",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 35
+      },
+      {
+        "column": "grade_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 36
+      },
+      {
+        "column": "grade_name",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 37
+      },
+      {
+        "column": "level_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 38
+      },
+      {
+        "column": "level_name",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 39
+      },
+      {
+        "column": "section_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 40
+      },
+      {
+        "column": "section_name",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 41
+      },
+      {
+        "column": "job_role_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 42
+      },
+      {
+        "column": "job_role_name",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 43
+      },
+      {
+        "column": "category_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 44
+      },
+      {
+        "column": "category_group_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 45
+      },
+      {
+        "column": "working_hours_per_day",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 46
+      },
+      {
+        "column": "contract_hours",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 47
+      },
+      {
+        "column": "ot_hours",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 48
+      },
+      {
+        "column": "shift_code",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 49
+      },
+      {
+        "column": "shift_period",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 50
+      },
+      {
+        "column": "shift_day",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 51
+      },
+      {
+        "column": "pf_contribution",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 52
+      },
+      {
+        "column": "esi_contribution",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 53
+      },
+      {
+        "column": "net_pay",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 54
+      },
+      {
+        "column": "salary_per_hour",
+        "type": "decimal",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 55
+      },
+      {
+        "column": "pf_applicable",
+        "type": "bit",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 56
+      },
+      {
+        "column": "pf_contribution_enabled",
+        "type": "bit",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 57
+      },
+      {
+        "column": "esi_applicable",
+        "type": "bit",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 58
+      },
+      {
+        "column": "esi_day",
+        "type": "nvarchar",
+        "max_len": 20,
+        "nullable": "YES",
+        "default": null,
+        "pos": 59
+      },
+      {
+        "column": "esi_date_of_joining",
+        "type": "date",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 60
+      },
+      {
+        "column": "experience",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 61
+      },
+      {
+        "column": "has_photo",
+        "type": "bit",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 62
+      },
+      {
+        "column": "photo_path",
+        "type": "nvarchar",
+        "max_len": 255,
+        "nullable": "YES",
+        "default": null,
+        "pos": 63
+      },
+      {
+        "column": "date_of_leaving",
+        "type": "date",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 64
+      },
+      {
+        "column": "left_status",
+        "type": "bit",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 65
+      },
+      {
+        "column": "confirmation_status",
+        "type": "bit",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 66
+      },
+      {
+        "column": "actual_date_of_birth",
+        "type": "date",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 67
+      },
+      {
+        "column": "actual_date_of_joining",
+        "type": "date",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 68
+      },
+      {
+        "column": "adjusted_date_of_joining",
+        "type": "date",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 69
+      },
+      {
+        "column": "relieving_date",
+        "type": "date",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 70
+      },
+      {
+        "column": "resignation_date",
+        "type": "date",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 71
+      },
+      {
+        "column": "resignation_acceptance_date",
+        "type": "date",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 72
+      },
+      {
+        "column": "notice_period_days",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 73
+      },
+      {
+        "column": "cost_center_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 74
+      },
+      {
+        "column": "cost_center_name",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 75
+      },
+      {
+        "column": "salary_center_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 76
+      },
+      {
+        "column": "salary_center_name",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 77
+      },
+      {
+        "column": "skill_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 78
+      },
+      {
+        "column": "skill_name",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 79
+      },
+      {
+        "column": "hostel_flag",
+        "type": "bit",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 80
+      },
+      {
+        "column": "hostel_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 81
+      },
+      {
+        "column": "hostel_name",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 82
+      },
+      {
+        "column": "bus_id",
+        "type": "int",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 83
+      },
+      {
+        "column": "bus_number",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 84
+      },
+      {
+        "column": "room_number",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 85
+      },
+      {
+        "column": "room_name",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 86
+      },
+      {
+        "column": "salary_ledger",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 87
+      },
+      {
+        "column": "loan_ledger",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 88
+      },
+      {
+        "column": "savings_ledger",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 89
+      },
+      {
+        "column": "access_code",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 90
+      },
+      {
+        "column": "employee_code",
+        "type": "nvarchar",
+        "max_len": 50,
+        "nullable": "YES",
+        "default": null,
+        "pos": 91
+      },
+      {
+        "column": "must_change_password",
+        "type": "bit",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "((0))",
+        "pos": 92
+      },
+      {
+        "column": "password_reset_token",
+        "type": "nvarchar",
+        "max_len": 100,
+        "nullable": "YES",
+        "default": null,
+        "pos": 93
+      },
+      {
+        "column": "reset_token_expiry",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 94
+      },
+      {
+        "column": "last_login",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": null,
+        "pos": 95
+      },
+      {
+        "column": "created_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 96
+      },
+      {
+        "column": "updated_at",
+        "type": "datetime2",
+        "max_len": null,
+        "nullable": "YES",
+        "default": "(getdate())",
+        "pos": 97
+      },
+      {
+        "column": "document_folder_path",
+        "type": "nvarchar",
+        "max_len": 500,
+        "nullable": "YES",
+        "default": null,
+        "pos": 98
+      }
+    ]
+  },
+  "foreign_keys": [],
+  "row_counts": {
+    "attendance": 1,
+    "attendance_regularisation": 1,
+    "audit_logs": 481,
+    "blood_groups": 8,
+    "canteen_logs": 9,
+    "departments": 14,
+    "designations": 31,
+    "divisions": 13,
+    "employee_documents": 1,
+    "holidays": 9,
+    "leave_applications": 4,
+    "leave_balances": 1560,
+    "leave_history": 4,
+    "master_branches": 1,
+    "master_departments": 14,
+    "master_designations": 31,
+    "master_divisions": 13,
+    "meal_tokens": 0,
+    "ot_entries": 0,
+    "payroll": 0,
+    "Punch_Tym": 0,
+    "users": 783
+  }
+}

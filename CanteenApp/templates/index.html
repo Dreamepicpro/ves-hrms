@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VES Canteen - Meal Verification</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background: #1a2332;
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+            position: relative;
+        }
+
+        /* Service Status Indicator */
+        .service-status {
+            position: fixed;
+            top: 30px;
+            left: 30px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            color: #9ca3af;
+            font-size: 1em;
+            font-weight: 500;
+        }
+
+        .status-dot {
+            width: 10px;
+            height: 10px;
+            background: #10b981;
+            border-radius: 50%;
+            box-shadow: 0 0 10px rgba(16, 185, 129, 0.5);
+            animation: pulse 2s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        /* Current Time Display */
+        .current-time {
+            position: fixed;
+            top: 30px;
+            right: 30px;
+            color: #e5e7eb;
+            font-size: 1.3em;
+            font-weight: 600;
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* Main Container */
+        .container {
+            background: #243447;
+            border-radius: 24px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4);
+            padding: 50px 60px;
+            max-width: 520px;
+            width: 100%;
+            text-align: center;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .header {
+            margin-bottom: 40px;
+        }
+
+        h1 {
+            color: #8b9ff5;
+            margin-bottom: 12px;
+            font-size: 2em;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+        }
+
+        .subtitle {
+            color: #9ca3af;
+            font-size: 0.95em;
+            font-weight: 400;
+        }
+
+        .input-section {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        #employeeIdInput {
+            width: 100%;
+            padding: 20px 24px;
+            font-size: 1em;
+            text-align: center;
+            background: transparent;
+            border: 2px solid #4a5f7f;
+            border-radius: 16px;
+            outline: none;
+            transition: all 0.3s;
+            color: #9ca3af;
+            font-weight: 400;
+        }
+
+        #employeeIdInput::placeholder {
+            color: #5a6b82;
+        }
+
+        #employeeIdInput:focus {
+            border-color: #6b8afd;
+            box-shadow: 0 0 0 3px rgba(107, 138, 253, 0.1);
+            color: #e5e7eb;
+        }
+
+        .btn {
+            background: linear-gradient(135deg, #6b8afd 0%, #8b9ff5 100%);
+            color: white;
+            border: none;
+            padding: 18px 40px;
+            font-size: 1.1em;
+            border-radius: 16px;
+            cursor: pointer;
+            transition: all 0.3s;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+
+        .btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 12px 28px rgba(107, 138, 253, 0.4);
+        }
+
+        .btn:active {
+            transform: translateY(0);
+        }
+
+        /* Result Overlay */
+        .result-overlay {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 1000;
+            animation: fadeIn 0.3s;
+        }
+
+        .result-overlay.show {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .result-overlay.accepted {
+            background: rgba(34, 197, 94, 0.95);
+        }
+
+        .result-overlay.rejected {
+            background: rgba(239, 68, 68, 0.95);
+        }
+
+        .result-content {
+            color: white;
+            text-align: center;
+            animation: scaleIn 0.5s;
+        }
+
+        .result-icon {
+            font-size: 120px;
+            margin-bottom: 20px;
+        }
+
+        .result-title {
+            font-size: 3em;
+            font-weight: bold;
+            margin-bottom: 20px;
+            text-transform: uppercase;
+        }
+
+        .result-details {
+            font-size: 1.5em;
+            background: rgba(255, 255, 255, 0.2);
+            padding: 20px;
+            border-radius: 15px;
+            margin: 20px auto;
+            max-width: 500px;
+        }
+
+        .result-details div {
+            margin: 10px 0;
+        }
+
+        .reason {
+            font-size: 2em;
+            font-weight: bold;
+            margin-top: 20px;
+            padding: 15px;
+            background: rgba(255, 255, 255, 0.3);
+            border-radius: 10px;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; }
+            to { opacity: 1; }
+        }
+
+        @keyframes scaleIn {
+            from {
+                transform: scale(0.5);
+                opacity: 0;
+            }
+            to {
+                transform: scale(1);
+                opacity: 1;
+            }
+        }
+
+        .loader {
+            display: none;
+            border: 4px solid rgba(255, 255, 255, 0.1);
+            border-top: 4px solid #6b8afd;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+            margin: 20px auto;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        @media (max-width: 640px) {
+            .service-status {
+                top: 15px;
+                left: 15px;
+                font-size: 0.85em;
+            }
+
+            .current-time {
+                top: 15px;
+                right: 15px;
+                font-size: 1em;
+            }
+
+            .container {
+                padding: 35px 25px;
+            }
+
+            h1 {
+                font-size: 1.5em;
+            }
+        }
+    </style>
+</head>
+<body>
+    <!-- Service Status -->
+    <div class="service-status">
+        <div class="status-dot"></div>
+        <span id="serviceStatus">Dinner Service Active</span>
+    </div>
+
+    <!-- Current Time Display -->
+    <div class="current-time" id="currentTime">--:--:--</div>
+
+    <!-- Main Container -->
+    <div class="container">
+        <div class="header">
+            <h1>
+                <span>🍽️</span>
+                <span>Canteen Verification</span>
+            </h1>
+            <p class="subtitle">Scan or enter Employee ID to verify meal eligibility</p>
+        </div>
+
+        <div class="input-section">
+            <input 
+                type="text" 
+                id="employeeIdInput" 
+                placeholder="Enter Employee ID"
+                autocomplete="off"
+                autofocus
+            />
+            <button class="btn" onclick="verifyEmployee()">CHECK</button>
+            <div class="loader" id="loader"></div>
+        </div>
+    </div>
+
+    <!-- Result Overlay -->
+    <div class="result-overlay" id="resultOverlay">
+        <div class="result-content">
+            <div class="result-icon" id="resultIcon"></div>
+            <div class="result-title" id="resultTitle"></div>
+            <div class="result-details" id="resultDetails"></div>
+            <div class="reason" id="resultReason"></div>
+        </div>
+    </div>
+
+    <script>
+        // Determine current meal service
+        function getCurrentMealService() {
+            const now = new Date();
+            const hours = now.getHours();
+            
+            if (hours >= 6 && hours < 11) {
+                return 'Breakfast Service Active';
+            } else if (hours >= 11 && hours < 15) {
+                return 'Lunch Service Active';
+            } else if (hours >= 19 && hours < 23) {
+                return 'Dinner Service Active';
+            } else {
+                return 'Canteen Closed';
+            }
+        }
+
+        // Update service status
+        function updateServiceStatus() {
+            const statusElement = document.getElementById('serviceStatus');
+            statusElement.textContent = getCurrentMealService();
+        }
+
+        // Update clock every second
+        function updateClock() {
+            const now = new Date();
+            const timeStr = now.toLocaleTimeString('en-US', { 
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                hour12: true 
+            });
+            document.getElementById('currentTime').textContent = timeStr;
+        }
+
+        setInterval(updateClock, 1000);
+        setInterval(updateServiceStatus, 60000); // Update service status every minute
+        updateClock();
+        updateServiceStatus();
+
+        // Enter key to verify
+        document.getElementById('employeeIdInput').addEventListener('keypress', function(e) {
+            if (e.key === 'Enter') {
+                verifyEmployee();
+            }
+        });
+
+        async function verifyEmployee() {
+            const input = document.getElementById('employeeIdInput');
+            const employeeId = input.value.trim();
+
+            if (!employeeId) {
+                alert('Please enter an Employee ID');
+                return;
+            }
+
+            // Show loader
+            document.getElementById('loader').style.display = 'block';
+            input.disabled = true;
+
+            try {
+                const response = await fetch('/api/canteen/check', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ employee_id: employeeId })
+                });
+
+                const data = await response.json();
+                
+                // Hide loader
+                document.getElementById('loader').style.display = 'none';
+
+                // Show result overlay
+                const overlay = document.getElementById('resultOverlay');
+                const icon = document.getElementById('resultIcon');
+                const title = document.getElementById('resultTitle');
+                const details = document.getElementById('resultDetails');
+                const reason = document.getElementById('resultReason');
+
+                if (data.result === 'ACCEPTED') {
+                    overlay.className = 'result-overlay show accepted';
+                    icon.textContent = '✅';
+                    title.textContent = 'ACCEPTED';
+                    reason.textContent = '';
+                } else {
+                    overlay.className = 'result-overlay show rejected';
+                    icon.textContent = '❌';
+                    title.textContent = 'REJECTED';
+                    reason.textContent = data.reason || 'Access Denied';
+                }
+
+                details.innerHTML = `
+                    <div><strong>Employee ID:</strong> ${data.employee_id}</div>
+                    <div><strong>Name:</strong> ${data.name || 'N/A'}</div>
+                    <div><strong>Shift:</strong> ${data.shift || 'N/A'}</div>
+                    <div><strong>Meal:</strong> ${data.meal || 'N/A'}</div>
+                    <div><strong>Time:</strong> ${data.time}</div>
+                `;
+
+                // Auto clear after 3 seconds
+                setTimeout(() => {
+                    overlay.classList.remove('show');
+                    input.value = '';
+                    input.disabled = false;
+                    input.focus();
+                }, 3000);
+
+            } catch (error) {
+                document.getElementById('loader').style.display = 'none';
+                alert('Error: ' + error.message);
+                input.disabled = false;
+                input.focus();
+            }
+        }
+    </script>
+</body>
+</html>

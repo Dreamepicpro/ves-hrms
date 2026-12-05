@@ -1,0 +1,51 @@
+# ---- original entries ----
+sheets_to_db/
+SCHEMA_SQLSERVER.sql
+init_sqlite.sql
+__pycache__/
+engine/__pycache__/
+engine/auth/__pycache__/
+engine/logs
+.env
+
+# ---- environments / dependencies ----
+venv/
+venv_*/
+frontend/node_modules/
+node_modules/
+*.pyc
+
+# ---- secrets / local settings ----
+.claude/
+*.local.json
+
+# ---- client data (real employee information) - never commit ----
+uploads/
+screenshots/
+screenshots.zip
+New excel/
+*.xlsx
+*.xls
+*.docx
+*.db
+*.bak
+
+# ---- logs and debug dumps ----
+*.log
+*.err
+hrms_log*.txt
+autostart_log.txt
+build_log.txt
+bk_log.txt
+bk_err.txt
+_db_exploration.txt
+migrations/_*_output.txt
+migrations/_*dump.txt
+demo_setup/smoke_result.txt
+python
+
+# ---- large stock images in project root (frontend has its own copies) ----
+/*.jpg
+/*.png
+!/logo.png
+!/Client_logo.png
