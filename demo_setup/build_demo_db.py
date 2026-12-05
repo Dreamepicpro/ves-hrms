@@ -23,6 +23,7 @@ import calendar
 import json
 import os
 import random
+import sys
 from datetime import date, datetime, timedelta, time
 
 import bcrypt
@@ -249,7 +250,25 @@ def create_databases(server):
         cur.execute("ALTER LOGIN sa ENABLE")
     except Exception as e:
         print("  (warning) could not configure sa login:", e)
+    # The app also connects with SQL authentication: enable "SQL Server and Windows" mode
+    try:
+        cur.execute("""DECLARE @m INT;
+                       EXEC xp_instance_regread N'HKEY_LOCAL_MACHINE',
+                            N'Software\\Microsoft\\MSSQLServer\\MSSQLServer', N'LoginMode', @m OUTPUT;
+                       SELECT @m""")
+        mode = cur.fetchone()[0]
+        if mode != 2:
+            cur.execute("""EXEC xp_instance_regwrite N'HKEY_LOCAL_MACHINE',
+                           N'Software\\Microsoft\\MSSQLServer\\MSSQLServer', N'LoginMode', REG_DWORD, 2""")
+            print("  enabled SQL Server authentication - the SQL Server service must be restarted once")
+            global NEEDS_RESTART
+            NEEDS_RESTART = True
+    except Exception as e:
+        print("  (warning) could not enable SQL authentication:", e)
     conn.close()
+
+
+NEEDS_RESTART = False
 
 
 VIEW_TABLES = {"eview", "vhostel", "vaddress2"}
@@ -1375,6 +1394,10 @@ def main():
     seed_punches(args.server, emps, att)
     salaries = seed_payroll(args.server, emps, holidays)
     seed_hr_app(args.server, emps, att, leave_days, salaries)
+    if NEEDS_RESTART:
+        print("\nNOTE: restart the 'SQL Server (SQLEXPRESS)' service once so SQL logins work "
+              "(setup_new_machine.bat does this automatically).")
+        sys.exit(3)
     print("\nDone. Logins: admin/admin123 (Admin), hr_manager/hr123 (HR), md/md123 (MD),")
     print("employees: <firstname>.<lastname> / Ves@<employee no>  (e.g. see users table)")
 

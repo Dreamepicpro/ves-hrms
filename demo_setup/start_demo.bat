@@ -14,5 +14,5 @@ if /I "%1"=="/refresh" (
 
 start "VES HRMS" cmd /k "venv\Scripts\python.exe app.py"
 start "Canteen App" /min cmd /k "cd CanteenApp && ..\venv\Scripts\python.exe app.py"
-timeout /t 5 /nobreak >nul
+timeout /t 15 /nobreak >nul
 start "" http://localhost:5000
