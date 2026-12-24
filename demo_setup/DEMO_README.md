@@ -57,3 +57,23 @@ payroll (eHR) tables and the Education/Family/Experience/Languages tabs load.
 
 Test scripts: `demo_setup\smoke_test.py http://127.0.0.1:5000` and `demo_setup\test_client_changes.py http://127.0.0.1:5000`.
 Frontend rebuild (after editing `frontend\src`): `cd frontend` then `npm run build`.
+
+## Client feedback changes (12-12-2026)
+
+| # | Requirement | Where to see it |
+|---|---|---|
+| 1 | Department & Designation list from *Department & Designation.xlsx*, plus **Others** in both | Employee Master → Add/Edit → **Company** tab. Designation list follows the selected department. Choosing **Others** shows a box to type the name; it is saved as a new department/designation and appears in the lists from then on. |
+| 2 | UAN must be exactly 12 digits | **PF/ESI/Bank** tab – accepts digits only, max 12, shows how many are entered; save is blocked (UI + server) if not 12. |
+| 3 | PF as per *PF Calculation Model.xlsx* | **Salary & CTC** tab (enter Gross) and **Reports → Salary Reports** (new columns *P Days, E BA & DA, E HRA, E OA, E WA, PF Salary, PF Salary (max 25000), ESI Salary, ESI Salary (gross <= 21000)*). PF ECR / PF Abstract use the same PF wages. |
+| 4 | College & University typed manually | **Qualification** tab – free text with suggestions; new names are added to the master list. |
+
+PF / ESI rules (exactly as the client's sheet, Excel-style rounding):
+
+- Fixed salary split: BA & DA 50 %, HRA 25 %, OA 15 %, WA 10 %.
+- Month Earned = ROUND(Fixed / 26 × P Days), P Days = Present + HH + EL; earned components = ROUND(Earned × 50/25/15/10 %).
+- **PF Salary = earned BA & DA, capped at ₹25,000; EPF = ROUND(PF Salary × 12 %).**
+- ESI Salary = earned BA&DA + HRA + OA, only when Fixed ≤ ₹21,000; ESI = ROUND(ESI Salary × 0.75 %).
+- PF ECR: EPF wages capped at ₹25,000, EPS wages at the statutory ₹15,000 (EPS 8.33 %, ER share = EPF − EPS).
+- Ceilings are constants at the top of the salary section in `app.py` (`PF_WAGE_CEILING`, `EPS_WAGE_CEILING`, `ESI_GROSS_LIMIT`) and in `frontend/src/components/EmployeeModals.js`.
+
+Checks: `venv\Scripts\python.exe demo_setup\test_feedback_dec12.py` (22 checks, incl. the two sample rows of the client's sheet and 400 payroll rows).

@@ -49,3 +49,5 @@ python
 /*.png
 !/logo.png
 !/Client_logo.png
+
+demo_setup/tunnel.log

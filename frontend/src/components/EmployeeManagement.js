@@ -214,6 +214,21 @@ const EmployeeManagement = () => {
       errors.aadhaar_number = 'Aadhaar must be 12 digits';
       missing.push('• Aadhaar Card Number must be 12 digits (PF/ESI/Bank tab)');
     }
+    // UAN: optional, but when entered it must be exactly 12 numeric digits (feedback 12-12-2026)
+    if (String(formData.uan_number || '').trim() !== '' && !/^\d{12}$/.test(String(formData.uan_number).trim())) {
+      errors.uan_number = 'UAN must be exactly 12 digits';
+      missing.push('• UAN Number must be exactly 12 digits (PF/ESI/Bank tab)');
+    }
+    // "Others" department / designation needs the typed name
+    const pickedName = (list, id, key) => String(((list || []).find(x => String(x.id) === String(id)) || {})[key] || '').trim().toLowerCase();
+    if (pickedName(masterData.departments, formData.department_id, 'department_name') === 'others' && !String(formData.department_other || '').trim()) {
+      errors.department_other = 'Type the department name';
+      missing.push('• Department is "Others" - type the department name (Company tab)');
+    }
+    if (pickedName(masterData.designations, formData.designation_id, 'designation_name') === 'others' && !String(formData.designation_other || '').trim()) {
+      errors.designation_other = 'Type the designation';
+      missing.push('• Designation is "Others" - type the designation (Company tab)');
+    }
     if (!showEditModal && formData.password && formData.password.length < 6) {
       errors.password = 'Password must be at least 6 characters';
       missing.push('• Password must be at least 6 characters (Login tab)');
@@ -259,6 +274,7 @@ const EmployeeManagement = () => {
 
       searchEmployees();
       loadDashboardStats();
+      if (formData.department_other || formData.designation_other) loadMasterData(); // pick up new "Others" entries
       resetForm();
 
       // Save education, family, experience, languages, amenities records (after main employee save)
@@ -685,8 +701,8 @@ const EmployeeManagement = () => {
             className="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
           >
             <option value="">All Designations</option>
-            {masterData.designations.map(desig => (
-              <option key={desig.id} value={desig.designation_name}>{desig.designation_name}</option>
+            {[...new Set(masterData.designations.map(d => d.designation_name))].map(name => (
+              <option key={name} value={name}>{name}</option>
             ))}
           </select>
 

@@ -21,6 +21,7 @@ Usage:
 import argparse
 import calendar
 import json
+import math
 import os
 import random
 import sys
@@ -150,21 +151,41 @@ BRANCH = {"nBranch_id": 1, "vBranch": "VES - Coimbatore Plant", "vShrtname": "CB
           "vZipcode": "641014", "Live": 1, "vFactoryPFCode": "TNCBE0012345000",
           "vFactoryESICode": "56000123450001001", "vEmployeer": "Virrudheeswara Engineering Services"}
 
+# Department & Designation list from the client (Department & Designation.xlsx, 12-12-2026),
+# plus "Others" in both.
+PF_WAGE_CEILING = 25000   # client's PF model: PF salary = earned BA&DA, max 25000
+EPS_WAGE_CEILING = 15000  # statutory EPS (pension) wage ceiling
+
+
+def xround(n):
+    """Excel ROUND(x, 0) - .5 rounds up (Python's round() would round to even)."""
+    return int(math.floor(n + 0.5 + 1e-9))
+
 DEPARTMENTS = [  # id, name, short
-    (1, "Production", "PROD"), (2, "Quality", "QA"), (3, "Maintenance", "MAINT"),
-    (4, "NPD & Design", "NPD"), (5, "Stores & Dispatch", "STR"), (6, "Production Planning Control", "PPC"),
-    (7, "Admin", "ADM"), (8, "HR", "HR"), (9, "Accounts", "ACC"), (10, "Purchase", "PUR"),
-    (11, "Sales", "SAL"), (12, "Machining", "MACH"), (13, "Assembly", "ASSY"), (14, "Tool Room", "TOOL"),
+    (1, "Accounts", "ACC"), (2, "Admin", "ADM"), (3, "HO", "HO"), (4, "HRD", "HRD"),
+    (5, "Maintenance", "MAINT"), (6, "NPD & Design", "NPD"), (7, "Production", "PROD"),
+    (8, "Production Planning Control", "PPC"), (9, "Purchase", "PUR"), (10, "QAD", "QAD"),
+    (11, "Sales", "SAL"), (12, "Stores & Dispatch", "STR"), (13, "Others", "OTH"),
 ]
-DESIGNATIONS = [
-    (1, "Managing Director"), (2, "General Manager"), (3, "Plant Manager"), (4, "Production Manager"),
-    (5, "HR Manager"), (6, "Quality Manager"), (7, "Senior Engineer"), (8, "Engineer"),
-    (9, "Design Engineer"), (10, "QC Engineer"), (11, "Maintenance Engineer"), (12, "Supervisor"),
-    (13, "Team Leader"), (14, "HR Executive"), (15, "Accountant"), (16, "Admin Executive"),
-    (17, "Purchase Executive"), (18, "Sales Executive"), (19, "Store Keeper"), (20, "PPC Executive"),
-    (21, "CNC Operator"), (22, "VMC Operator"), (23, "Machinist"), (24, "Fitter"), (25, "Welder"),
-    (26, "Electrician"), (27, "Quality Inspector"), (28, "Helper"), (29, "Graduate Trainee"),
-    (30, "Diploma Trainee"), (31, "NAPS Apprentice"),
+DESIGNATIONS = [  # id, name, department id (None = any department)
+    (1, "Accounts Executive", 1),
+    (2, "Housekeeping", 2), (3, "Sanitation Worker", 2),
+    (4, "Managing Director", 3), (5, "Managing Partner", 3),
+    (6, "Senior HR Executive", 4), (7, "Junior HR Executive", 4),
+    (8, "Senior Maintenance Engineer", 5), (9, "Maintenance Engineer", 5), (10, "Junior Maintenance Engineer", 5),
+    (11, "NPD Engineer", 6), (12, "Senior NPD Engineer", 6), (13, "Junior Design & Development Engineer", 6),
+    (14, "Production Manager", 7), (15, "Senior Production Engineer", 7), (16, "Production Engineer", 7),
+    (17, "Production Supervisor", 7), (18, "Senior Setter", 7), (19, "Junior Setter", 7),
+    (20, "Production Data Entry Operator", 7), (21, "CNC Engineer", 7), (22, "Junior CNC Engineer", 7),
+    (23, "Trainee CNC Engineer", 7),
+    (24, "Senior Production Planning Control Engineer", 8),
+    (25, "Purchase Executive", 9),
+    (26, "QAD Manager", 10), (27, "Senior Quality Engineer", 10), (28, "Junior Quality Inspector", 10),
+    (29, "Quality Supervisor", 10), (30, "Quality Technician", 10), (31, "Helper", 10),
+    (32, "Junior Sales Executive", 11),
+    (33, "Stores & Dispatch Manager", 12), (34, "Junior Dispatch Executive", 12), (35, "Forklift Driver", 12),
+    (36, "Junior Stores Executive", 12), (37, "Driver", 12), (38, "Helper", 12),
+    (39, "Others", None),
 ]
 CATEGORIES = [  # id, name, short, live, grp
     (1, "Staff", "S", 1), (2, "WorkMen", "W", 1), (3, "Management", "M", 1),
@@ -488,30 +509,30 @@ def make_employees():
                     used_names.add((first, last))
                     break
             if cat == "Management":
-                desig = [1, 2, 3, 4][i]
-                dept = [7, 1, 1, 1][i]
+                desig = [4, 5, 14, 26][i]
+                dept = [3, 3, 7, 10][i]
                 gross = [185000, 140000, 110000, 95000][i]
                 doj = date(2012 + i, rnd.randint(1, 12), rnd.randint(1, 28))
             elif cat == "Staff":
-                dept = rnd.choice([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1, 12])
-                desig = {2: rnd.choice([10, 27, 6]), 3: 11, 4: 9, 5: 19, 6: 20, 7: 16, 8: 14,
-                         9: 15, 10: 17, 11: 18, 1: rnd.choice([12, 7, 8]), 12: rnd.choice([12, 8])}[dept]
+                dept = rnd.choice([1, 4, 5, 6, 7, 7, 7, 8, 9, 10, 10, 11, 12])
+                desig = rnd.choice({1: [1], 4: [6, 7], 5: [8, 9], 6: [11, 12, 13], 7: [15, 16, 17, 21, 20],
+                                    8: [24], 9: [25], 10: [27, 29], 11: [32], 12: [33, 34, 36]}[dept])
                 gross = rnd.choice(range(22000, 62000, 500))
                 doj = date(rnd.randint(2014, 2025), rnd.randint(1, 12), rnd.randint(1, 28))
             elif cat == "WorkMen":
-                dept = rnd.choice([1, 1, 12, 12, 13, 13, 14, 3, 5, 2])
-                desig = rnd.choice({1: [21, 22, 28, 13], 12: [21, 22, 23], 13: [24, 25, 28, 13],
-                                    14: [23, 24], 3: [26, 24], 5: [28], 2: [27]}[dept])
+                dept = rnd.choice([7, 7, 7, 7, 10, 10, 5, 12, 12, 2])
+                desig = rnd.choice({7: [18, 19, 22, 20], 10: [28, 30, 31], 5: [10],
+                                    12: [35, 37, 38], 2: [2, 3]}[dept])
                 gross = rnd.choice(range(13500, 24500, 250))
                 doj = date(rnd.randint(2015, 2026), rnd.randint(1, 12), rnd.randint(1, 28))
             elif cat == "Trainee":
-                dept = rnd.choice([1, 2, 4, 12, 13])
-                desig = rnd.choice([29, 30])
+                dept = rnd.choice([7, 7, 10, 6, 5])
+                desig = {7: 23, 10: 28, 6: 13, 5: 10}[dept]
                 gross = rnd.choice(range(11000, 15500, 250))
                 doj = date(rnd.randint(2024, 2026), rnd.randint(1, 12), rnd.randint(1, 28))
             else:
-                dept = rnd.choice([1, 12, 13, 14])
-                desig = 31
+                dept = rnd.choice([7, 7, 10, 12])
+                desig = {7: 23, 10: 31, 12: 38}[dept]
                 gross = rnd.choice(range(9500, 12500, 250))
                 doj = date(rnd.randint(2025, 2026), rnd.randint(1, 12), rnd.randint(1, 28))
             if doj > TODAY:
@@ -588,7 +609,7 @@ def seed_master(server, emps):
     conn = connect(server, "gla_hr_master")
     cur = conn.cursor()
     dept_name = {d[0]: d[1] for d in DEPARTMENTS}
-    desig_name = {d[0]: d[1] for d in DESIGNATIONS}
+    desig_name = {d[0]: d[1] for d in DESIGNATIONS}  # (id, name, dept)
     div_name = {d[0]: d[1] for d in DIVISIONS}
     shift_by_id = {s[0]: s for s in SHIFTS}
 
@@ -600,7 +621,8 @@ def seed_master(server, emps):
                                      "nDeptOtextpay": 0, "nDeptOtRedHrs": 1, "nOTSHR": 0}
                                     for i, n, s in DEPARTMENTS], identity=True)
     insert_rows(cur, "designation", [{"nDesig_id": i, "vDesignation": n, "vShort": n[:10], "Live": 1,
-                                      "nLevel": 1, "nOrder": i} for i, n in DESIGNATIONS], identity=True)
+                                      "nLevel": 1, "nOrder": i, "nDept_id": d} for i, n, d in DESIGNATIONS],
+                identity=True)
     insert_rows(cur, "Category", [{"nCat_id": i, "vCategory": n, "vSName": s, "Live": lv, "nHrs": 8,
                                    "fPeriod": 1, "vDay": "Sunday", "ESIDay": 26, "nPFBased": 1,
                                    "grp": 0, "grpName": "Others", "nOrd": i, "nOTExtPay": 1.5, "nWODays": 4}
@@ -655,14 +677,14 @@ def seed_master(server, emps):
     insert_rows(cur, "departments", [{"dept_id": i, "dept_name": n, "dept_short": s, "description": n}
                                      for i, n, s in DEPARTMENTS])
     insert_rows(cur, "designations", [{"designation_id": i, "designation_name": n, "description": n}
-                                      for i, n in DESIGNATIONS])
+                                      for i, n, _ in DESIGNATIONS])
     insert_rows(cur, "divisions", [{"division_id": i, "division_name": n, "dept_id": None, "description": n}
                                    for i, n in DIVISIONS])
     insert_rows(cur, "master_departments", [{"dept_name": n, "dept_code": s, "description": n, "is_active": 1}
                                             for _, n, s in DEPARTMENTS])
     insert_rows(cur, "master_designations", [{"designation_name": n, "designation_code": f"D{i:02d}",
                                               "category": None, "description": n, "is_active": 1}
-                                             for i, n in DESIGNATIONS])
+                                             for i, n, _ in DESIGNATIONS])
     insert_rows(cur, "master_divisions", [{"division_name": n, "division_code": f"DV{i}", "description": n,
                                            "is_active": 1} for i, n in DIVISIONS])
     insert_rows(cur, "master_branches", [{"branch_name": BRANCH["vBranch"], "branch_code": "CBE",
@@ -694,7 +716,7 @@ def seed_master(server, emps):
             nOvertime=1 if e["cat"] in ("WorkMen", "Trainee", "NAPS Trainee") else 0, nCO=1, nLateMns=15,
             nEarlyMns=15, nAttInc=1 if e["cat"] == "WorkMen" else 0, nIntrem=0, nNSA=0,
             nPTEli=1 if e["cat"] in ("Staff", "Management") else 0, nBonusEli=1, nGradEli=1, nELEncashEli=1,
-            nMinWage=round(e["gross"] * 0.6, 0), nOTWage=round(e["gross"] / 26 / 8, 2), nPFWage=min(e["gross"], 15000),
+            nMinWage=round(e["gross"] * 0.6, 0), nOTWage=round(e["gross"] / 26 / 8, 2), nPFWage=min(xround(e["gross"] * 0.50), PF_WAGE_CEILING),
             ShiftType=1, nVPFPer=0, nBus_id=None, nRoom=None, nAppFNo=f"APP{no}",
             DOLI=e.get("resign_date") or e.get("notice"), RDOL=e.get("lwd"), DOLA=e.get("lwd"),
             nNoticeDys=e["notice_days"],
@@ -703,8 +725,8 @@ def seed_master(server, emps):
             LRemark=("Relieved after notice period" if e.get("resign_date") else None),
             nFFEli=0, nUniformDebit=0, nOthDebit=0, nRefund=0, nIDDebit=0,
         ))
-        pf_amt = round(min(e["gross"] * 0.6, 15000) * 0.12) if e["pf"] else 0
-        esi_amt = round(e["gross"] * 0.0075) if e["esi"] else 0
+        pf_amt = xround(min(xround(e["gross"] * 0.50), PF_WAGE_CEILING) * 0.12) if e["pf"] else 0
+        esi_amt = xround((e["gross"] - xround(e["gross"] * 0.10)) * 0.0075) if e["esi"] else 0
         bus = rnd.choice([1, 2, 3, 4]) if (not e["hostel"] and e["cat"] == "WorkMen" and rnd.random() < 0.4) else None
         e["bus"] = bus
         EC.append(dict(
@@ -794,7 +816,7 @@ def seed_master(server, emps):
         dict(employee_id="1", username="admin", email="admin@ves.com", password_hash=h("admin123"),
              full_name="System Administrator", role="Admin", department="Admin", position="Administrator"),
         dict(employee_id="2", username="hr_manager", email="hr@ves.com", password_hash=h("hr123"),
-             full_name="Lakshmi Narayanan", role="HR", department="HR", position="HR Manager"),
+             full_name="Lakshmi Narayanan", role="HR", department="HRD", position="Senior HR Executive"),
         dict(employee_id="3", username="md", email="md@ves.com", password_hash=h("md123"),
              full_name="Managing Director", role="MD", department="Admin", position="Managing Director"),
     ]
@@ -979,9 +1001,9 @@ def seed_payroll(server, emps, holidays):
             gross = float(e["gross"])
             if (y, m) < (TODAY.year, 4):
                 gross = round(gross * 0.93, 0)  # salary before this year's April increment
-            bas, hra = round(gross * 0.50), round(gross * 0.20)
-            oth = round(gross * 0.15)
-            spl = gross - bas - hra - oth
+            bas, hra = xround(gross * 0.50), xround(gross * 0.25)
+            oth = xround(gross * 0.15)
+            spl = xround(gross * 0.10)  # washing allowance
             sal_days = 26.0
             eligible = work_days - hols
             if e["doj"] > mstart:
@@ -994,17 +1016,23 @@ def seed_payroll(server, emps, holidays):
             present = max(0.0, min(sal_days, eligible - absent - el))
             paid = min(sal_days, present + el + hols)
             lop = max(0.0, sal_days - paid)
-            earned = round(gross * paid / sal_days)
+            earned = xround(gross / sal_days * paid)
             ot_days = rnd.choice([0, 0, 1, 2]) if e["cat"] in ("WorkMen", "Trainee", "NAPS Trainee") else 0
             ot_hours = (rnd.choice([0, 4, 8, 12, 16, 20, 24, 30]) + ot_days * 8) if e["cat"] in ("WorkMen", "Trainee", "NAPS Trainee") else 0
             hr_rate = gross / 26 / 8
             ot_pay = round(ot_hours * hr_rate * 1.5)
             allowance = 500 if e["cat"] == "WorkMen" and rnd.random() < 0.3 else 0
             grosspay = earned + ot_pay + allowance
-            pf_gross = round(earned * 0.85)  # BA&DA + OA
-            pf = round(min(pf_gross, 15000) * 0.12) if e["pf"] else 0
-            esi_gross = grosspay
-            esi = round(esi_gross * 0.0075 + 0.49) if e["esi"] else 0
+            # PF / ESI as per the client's 'PF Calculation Model.xlsx':
+            #   earned components = ROUND(earned * 50% / 25% / 15% / 10%)
+            #   PF salary  = earned BA & DA, capped at PF_WAGE_CEILING; EPF = ROUND(12%)
+            #   ESI salary = earned BA&DA + HRA + OA, only when fixed gross <= 21000; ESI = ROUND(0.75%)
+            e_ba, e_hra, e_oa = xround(earned * 0.50), xround(earned * 0.25), xround(earned * 0.15)
+            pf_gross = e_ba
+            pf_wage = min(pf_gross, PF_WAGE_CEILING)
+            pf = xround(pf_wage * 0.12) if e["pf"] else 0
+            esi_gross = (e_ba + e_hra + e_oa) if (e["esi"] and gross <= 21000) else 0
+            esi = xround(esi_gross * 0.0075) if e["esi"] else 0
             esi_f = round(esi_gross * 0.0325) if e["esi"] else 0
             ptax = (1250 if gross > 75000 else 690 if gross > 45000 else 315 if gross > 30000 else 0) \
                 if m in (9, 3) else 0
@@ -1019,10 +1047,10 @@ def seed_payroll(server, emps, holidays):
             S.append(dict(
                 nSalary_id=sal_id, nEmpComp_id=e["no"] - 1000, nEmp_id=e["no"], FrmDt=mstart, ToDt=mend,
                 nMonth_id=m, nYear=y, nDateLog_id=datelog, nGrossPay=grosspay, nPFGrossPay=pf_gross,
-                nESIGrossPay=esi_gross if e["esi"] else 0, nAllowance=allowance, nIncentives=0, nOTPay=ot_pay,
+                nESIGrossPay=esi_gross, nAllowance=allowance, nIncentives=0, nOTPay=ot_pay,
                 nDaySal=gross / 26, nPFDaySal=round(pf_gross / 26, 2), nLOP=round(gross - earned),
-                nPF=pf, nESI=esi, nPF_F=round(min(pf_gross, 15000) * 0.12) if e["pf"] else 0,
-                nPF_S=round(min(pf_gross, 15000) * 0.005) if e["pf"] else 0, nESI_F=esi_f,
+                nPF=pf, nESI=esi, nPF_F=pf,
+                nPF_S=round(min(pf_gross, EPS_WAGE_CEILING) * 0.005) if e["pf"] else 0, nESI_F=esi_f,
                 nPFPer=12 if e["pf"] else 0, nESIPer=0.75 if e["esi"] else 0, nMess=mess, nMastery=room,
                 nSalAdv=saladv, nDress=dress, nDeduction=tot_ded, nNetPay=net, nPay=net, PaidAmt=net,
                 nPaidStaus=1, nProTax=ptax, nTDS=tds, nBonus=0, nOTD=ot_days, nTDays=sal_days, nOTH=ot_hours,
@@ -1031,7 +1059,7 @@ def seed_payroll(server, emps, holidays):
                 nOTHours=ot_hours, nstatus=1, nFixedSal=gross, SalLock=1,
                 ACCNO=None, PFNO=(f"TNCBE00123450000{e['no']}" if e["pf"] else None),
                 UANNO=e["uan"] if e["pf"] else None, ESINO=e["esino"] if e["esi"] else None, nBank_id=1,
-                nPayType=1, nPF_A=round(min(pf_gross, 15000) * 0.005) if e["pf"] else 0, nPF_E=0, nVPF=0,
+                nPayType=1, nPF_A=round(pf_wage * 0.005) if e["pf"] else 0, nPF_E=0, nVPF=0,
                 BonusEli=1, GradEli=1, ELEncashEli=1, nPFELi=2 if e["pf"] else 0, nESIEli=2 if e["esi"] else 0,
             ))
             days_id += 1

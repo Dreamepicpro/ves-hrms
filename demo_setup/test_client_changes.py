@@ -40,7 +40,7 @@ check("create rejects missing mandatory", s == 400 and len(d.get("missing_fields
 s, nid = call("GET", "/api/hr/employees/next-id", T)
 new_id = nid["next_employee_id"]
 payload = {"employee_id": new_id, "full_name": "Demo Newjoiner", "gender": "F", "date_of_birth": "1998-05-14",
-           "blood_group_id": "3", "employee_category": "2", "department_id": "12", "designation_id": "21",
+           "blood_group_id": "3", "employee_category": "2", "department_id": "7", "designation_id": "19",
            "resign_notice_days": "30", "perm_district": "Erode", "perm_pincode": "638001", "mobile": "9876543210",
            "aadhaar_number": "234567890123", "gross_salary": "18000", "shift": "2", "pf_applicable": True,
            "esi_applicable": True, "el_entitlement": "9",
@@ -51,27 +51,27 @@ s, d = call("POST", "/api/hr/employees", T, payload)
 check("create with mandatory only (no email/login)", s == 201, json.dumps(d)[:160])
 s, d = call("GET", f"/api/hr/employees/{new_id}", T)
 e = d.get("employee", {})
-check("new employee stored names + ids", e.get("department") == "Machining" and e.get("employee_category") == "WorkMen"
+check("new employee stored names + ids", e.get("department") == "Production" and e.get("employee_category") == "WorkMen"
       and str(e.get("category_id")) == "2" and e.get("perm_district") == "Erode" and e.get("resign_notice_days") == 30
       and e.get("gender") == "F" and e.get("el_entitlement") == 9.0,
       f"{e.get('department')} {e.get('employee_category')} {e.get('category_id')} {e.get('perm_district')} "
       f"{e.get('resign_notice_days')} {e.get('gender')} {e.get('el_entitlement')}")
 check("salary auto-calculated from gross", e.get("gross_salary") == 18000 and float(e.get("net_pay") or 0) > 0
       and float(e.get("ctc") or 0) > 18000, f"net={e.get('net_pay')} ctc={e.get('ctc')}")
-check("new employee in payroll master (Eview)", e.get("ehr_department") == "Machining" and e.get("aadhaar_number") == "234567890123",
+check("new employee in payroll master (Eview)", e.get("ehr_department") == "Production" and e.get("aadhaar_number") == "234567890123",
       f"ehr_department={e.get('ehr_department')} aadhaar={e.get('aadhaar_number')}")
 s, d = call("GET", f"/api/hr/employees/{new_id}/deductions", T)
 check("deductions saved", d.get("values", {}).get("FOOD", {}).get("amount") == 600, str(d.get("values")))
 
 # update
 upd = dict(payload)
-upd.update(perm_district="Salem", resign_notice_days="45", department_id="13", el_entitlement="12")
+upd.update(perm_district="Salem", resign_notice_days="45", department_id="10", el_entitlement="12")
 s, d = call("PUT", f"/api/hr/employees/{new_id}", T, upd)
 check("update ok", s == 200, json.dumps(d)[:120])
 s, d = call("GET", f"/api/hr/employees/{new_id}", T)
 e = d["employee"]
-check("update persisted", e.get("department") == "Assembly" and e.get("perm_district") == "Salem"
-      and e.get("resign_notice_days") == 45 and e.get("ehr_department") == "Assembly",
+check("update persisted", e.get("department") == "QAD" and e.get("perm_district") == "Salem"
+      and e.get("resign_notice_days") == 45 and e.get("ehr_department") == "QAD",
       f"{e.get('department')} {e.get('perm_district')} {e.get('resign_notice_days')} {e.get('ehr_department')}")
 s, d = call("PUT", f"/api/hr/employees/{new_id}", T, dict(upd, perm_district=""))
 check("update rejects blank mandatory", s == 400, d.get("error", ""))

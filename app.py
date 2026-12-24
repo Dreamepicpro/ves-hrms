@@ -2399,6 +2399,9 @@ def _validate_employee_formats(data):
     aadhaar = re.sub(r'\D', '', str(data.get('aadhaar_number') or ''))
     if aadhaar and len(aadhaar) != 12:
         return 'Aadhaar Card Number must be 12 digits'
+    uan = str(data.get('uan_number') or '').strip()
+    if uan and not re.fullmatch(r'\d{12}', uan):
+        return 'UAN Number must be exactly 12 digits (numbers only)'
     notice = data.get('resign_notice_days', data.get('notice_period_days'))
     if notice not in (None, '') and (_to_int(notice) is None or _to_int(notice) < 0):
         return 'Notice Period must be a number of days'
@@ -2410,6 +2413,73 @@ def _validate_employee_formats(data):
         except ValueError:
             return 'Date of Birth is not a valid date'
     return None
+
+
+def _get_or_create_master(cursor, table, idcol, namecol, name, extra=None):
+    """Return the id of a Live master row with this name (case-insensitive),
+    creating it if needed. Used for 'Others' department/designation and for
+    typed College / University names."""
+    max_len = {'Colleges': 200, 'Universities': 200, 'designation': 100}.get(table, 50)
+    name = re.sub(r'\s+', ' ', (name or '').strip())[:max_len]
+    if not name:
+        return None
+    cursor.execute(f"SELECT TOP 1 {idcol} AS id, Live FROM {table} WHERE LOWER(LTRIM(RTRIM({namecol}))) = LOWER(?) "
+                   f"ORDER BY Live DESC, {idcol}", (name,))
+    row = cursor.fetchone()
+    if row:
+        if not row['Live']:
+            cursor.execute(f"UPDATE {table} SET Live = 1 WHERE {idcol} = ?", (row['id'],))
+        return row['id']
+    cols, vals = [namecol, 'Live'], [name, 1]
+    for k, v in (extra or {}).items():
+        cols.append(k)
+        vals.append(v)
+    cursor.execute(f"INSERT INTO {table} ({', '.join(cols)}) OUTPUT INSERTED.{idcol} AS id "
+                   f"VALUES ({', '.join('?' for _ in vals)})", vals)
+    return cursor.fetchone()['id']
+
+
+def _apply_other_org_values(data):
+    """'Others' option (client feedback 12-12-2026): when HR picks Others and
+    types a department / designation name, store that name as a new master
+    entry and point the employee at it. Mutates and returns data."""
+    dept_other = (data.get('department_other') or '').strip()
+    desig_other = (data.get('designation_other') or '').strip()
+    if not dept_other and not desig_other:
+        return data
+    conn = get_ehr_db_connection()
+    if not conn:
+        return data
+    try:
+        cur = conn.cursor()
+
+        def _is_others(table, idcol, namecol, val):
+            if val in (None, ''):
+                return True
+            if not str(val).strip().isdigit():
+                return str(val).strip().lower() == 'others'
+            cur.execute(f"SELECT {namecol} AS name FROM {table} WHERE {idcol} = ?", (int(val),))
+            r = cur.fetchone()
+            return (not r) or (r['name'] or '').strip().lower() == 'others'
+
+        dept_val = data.get('department_id', data.get('department'))
+        if dept_other and _is_others('Department', 'nDept_id', 'vDepartment', dept_val):
+            new_id = _get_or_create_master(cur, 'Department', 'nDept_id', 'vDepartment', dept_other,
+                                           {'vDesc': dept_other[:50], 'vShort': dept_other[:10]})
+            data['department' if 'department' in data else 'department_id'] = new_id
+            dept_val = new_id
+        desig_val = data.get('designation_id')
+        if desig_other and _is_others('designation', 'nDesig_id', 'vDesignation', desig_val):
+            dept_for_desig = int(dept_val) if str(dept_val or '').strip().isdigit() else None
+            data['designation_id'] = _get_or_create_master(
+                cur, 'designation', 'nDesig_id', 'vDesignation', desig_other,
+                {'vShort': desig_other[:10], 'nLevel': 1, 'nDept_id': dept_for_desig})
+        conn.commit()
+    except Exception as e:
+        logger.error(f"Others department/designation error: {e}")
+    finally:
+        conn.close()
+    return data
 
 
 def _resolve_org_names(data):
@@ -2490,6 +2560,16 @@ def _save_employee_deductions(cursor, employee_id, items, updated_by):
 
 import math as _math
 
+PF_WAGE_CEILING = 25000   # client's PF model: PF salary = (earned) Basic & DA, max 25,000
+EPS_WAGE_CEILING = 15000  # statutory EPS (pension) wage ceiling - used in PF ECR / abstract
+ESI_GROSS_LIMIT = 21000   # ESI applies only when fixed gross <= 21,000
+
+
+def excel_round(n):
+    """Round like Excel's ROUND(x, 0): .5 goes away from zero (18222.5 -> 18223)."""
+    n = float(n or 0)
+    return int(_math.floor(abs(n) + 0.5 + 1e-9)) * (1 if n >= 0 else -1)
+
 
 def compute_salary_from_gross(gross_input):
     """Server-side salary calculator — authoritative mirror of the
@@ -2500,17 +2580,19 @@ def compute_salary_from_gross(gross_input):
         gross = float(gross_input or 0)
     except (TypeError, ValueError):
         gross = 0.0
-    r0 = lambda n: round(n)
+    r0 = excel_round  # Excel ROUND (half away from zero), not Python's banker's rounding
     ru0 = lambda n: int(_math.ceil(n - 1e-9))
     basic_da = r0(gross * 0.50)
     hra = r0(gross * 0.25)
     oa = r0(gross * 0.15)
     wa = r0(gross * 0.10)
     per_day = r0(gross / 26) if gross else 0
-    esi_salary = (gross - wa) if gross <= 21000 else 0
-    pf_salary_base = basic_da + oa
-    pf_salary = pf_salary_base if pf_salary_base <= 15000 else 15000
-    esi_deduction = ru0(esi_salary * 0.0075)
+    # PF / ESI per the client's 'PF Calculation Model.xlsx' (12-12-2026):
+    #   PF salary  = Basic & DA, capped at PF_WAGE_CEILING;  EPF = ROUND(12%)
+    #   ESI salary = BA&DA + HRA + OA (gross - WA), only when gross <= 21000; ESI = ROUND(0.75%)
+    esi_salary = (basic_da + hra + oa) if gross <= ESI_GROSS_LIMIT else 0
+    pf_salary = min(basic_da, PF_WAGE_CEILING)
+    esi_deduction = r0(esi_salary * 0.0075)
     pf_deduction = r0(pf_salary * 0.12)
     esi_contribution = ru0(esi_salary * 0.0325)
     pf_contribution = pf_deduction
@@ -2586,6 +2668,7 @@ def create_employee():
         marital_status = data.get('marital_status')
         
         # Step 2: Assignment — the form sends eHR master IDs; users table stores names
+        _apply_other_org_values(data)
         org = _resolve_org_names(data)
         dept_id = org['dept_id']
         cat_id = org['cat_id']
@@ -3551,6 +3634,7 @@ def update_employee(employee_id):
 
         # users table keeps display names; the form sends eHR master IDs
         users_values = {}
+        _apply_other_org_values(normalized_data)
         org = _resolve_org_names(normalized_data)
         if org['department']:
             users_values['department'] = org['department']
@@ -5089,7 +5173,8 @@ def get_master_departments():
             return jsonify({'error': 'Database connection failed'}), 500
         
         cursor = conn.cursor()
-        cursor.execute("SELECT nDept_id as id, vDepartment as department_name FROM Department WHERE Live = 1 ORDER BY vDepartment")
+        cursor.execute("SELECT nDept_id as id, vDepartment as department_name FROM Department WHERE Live = 1 "
+                       "ORDER BY CASE WHEN vDepartment = 'Others' THEN 1 ELSE 0 END, vDepartment")
         departments = cursor.fetchall()
         conn.close()
         
@@ -5112,7 +5197,9 @@ def get_master_designations():
             return jsonify({'error': 'Database connection failed'}), 500
         
         cursor = conn.cursor()
-        cursor.execute("SELECT nDesig_id as id, vDesignation as designation_name FROM Designation WHERE Live = 1 ORDER BY vDesignation")
+        cursor.execute("SELECT nDesig_id as id, vDesignation as designation_name, nDept_id as department_id "
+                       "FROM Designation WHERE Live = 1 "
+                       "ORDER BY CASE WHEN vDesignation = 'Others' THEN 1 ELSE 0 END, vDesignation")
         designations = cursor.fetchall()
         conn.close()
         
@@ -5822,6 +5909,16 @@ def save_employee_education(employee_id):
 
         saved = 0
         for rec in records:
+            # College / University are typed by HR (client feedback 12-12-2026).
+            # A typed name is matched to the master list, or added to it.
+            college_id = rec.get('college_id') or None
+            university_id = rec.get('university_id') or None
+            if (rec.get('university_name') or '').strip():
+                university_id = _get_or_create_master(cursor, 'Universities', 'nUniversity_id', 'vUniversity',
+                                                      rec['university_name'])
+            if (rec.get('college_name') or '').strip():
+                college_id = _get_or_create_master(cursor, 'Colleges', 'nCollege_id', 'vCollege',
+                                                   rec['college_name'], {'nUniversity_id': university_id})
             cursor.execute("""
                 INSERT INTO EStudies (nEmp_id, nQual_id, nQB_id, nCollegeSchool_id,
                     nUniversityBoard_id, nYearodCom, nPercentage, Live)
@@ -5830,8 +5927,8 @@ def save_employee_education(employee_id):
                 nEmpNo,
                 rec.get('qualification_id') or None,
                 rec.get('branch_id') or None,
-                rec.get('college_id') or None,
-                rec.get('university_id') or None,
+                college_id,
+                university_id,
                 rec.get('year_of_completion', ''),
                 float(rec.get('percentage', 0))
             ))
@@ -6731,7 +6828,8 @@ def calculate_payroll():
             absent_deduction = per_day_salary * absent_days
             
             # Standard deductions
-            pf = basic_salary * 0.12 if basic_salary <= 15000 else 15000 * 0.12  # PF
+            # PF per client's model: 12% of earned Basic & DA (50% of earned), capped at PF_WAGE_CEILING
+            pf = excel_round(min(excel_round((basic_earned + leave_pay) * 0.50), PF_WAGE_CEILING) * 0.12)
             professional_tax = 200 if basic_salary > 10000 else 0  # PT
             
             total_deductions = lop_deduction + absent_deduction + pf + professional_tax
@@ -7140,7 +7238,7 @@ def get_my_payslip():
         hra = basic_salary * 0.1
         conveyance = 1600
         medical = 1250
-        pf = basic_salary * 0.12 if basic_salary <= 15000 else 15000 * 0.12
+        pf = excel_round(min(excel_round(float(basic_salary or 0) * 0.50), PF_WAGE_CEILING) * 0.12)  # client's PF model
         professional_tax = 200 if basic_salary > 10000 else 0
         
         conn.close()
@@ -11261,22 +11359,16 @@ def get_salary_reports():
                     ISNULL(ed.nEL, 0) AS EL,
                     ISNULL(ed.nHH, 0) AS HH,
                     ISNULL(es.nLOPDays, 0) AS [LOP Days],
-                    ISNULL(es.nPrDys, 0) AS [P Days],
-                    ISNULL(
-                        CASE WHEN ed.nSalDays > 0
-                            THEN ROUND(sp.bas * es.nPrDys / ed.nSalDays, 0)
-                            ELSE 0
-                        END, 0) AS [E BA & DA],
-                    ISNULL(
-                        CASE WHEN ed.nSalDays > 0
-                            THEN ROUND(sp.hra * es.nPrDys / ed.nSalDays, 0)
-                            ELSE 0
-                        END, 0) AS [E HRA],
-                    ISNULL(
-                        CASE WHEN ed.nSalDays > 0
-                            THEN ROUND(sp.other * es.nPrDys / ed.nSalDays, 0)
-                            ELSE 0
-                        END, 0) AS [E OA],
+                    CASE WHEN ISNULL(ed.nSalDays, 0) > 0
+                              AND ISNULL(es.nPrDys, 0) + ISNULL(ed.nEL, 0) + ISNULL(ed.nHH, 0) > ed.nSalDays
+                         THEN ed.nSalDays
+                         ELSE ISNULL(es.nPrDys, 0) + ISNULL(ed.nEL, 0) + ISNULL(ed.nHH, 0) END AS [P Days],
+                    -- Earned split as per the client's PF Calculation Model (12-12-2026):
+                    -- Month Earned = ROUND(Fixed / 26 * P Days); components = ROUND(Earned * 50/25/15/10 %)
+                    ROUND(ISNULL(es.nEarned, 0) * 0.50, 0) AS [E BA & DA],
+                    ROUND(ISNULL(es.nEarned, 0) * 0.25, 0) AS [E HRA],
+                    ROUND(ISNULL(es.nEarned, 0) * 0.15, 0) AS [E OA],
+                    ROUND(ISNULL(es.nEarned, 0) * 0.10, 0) AS [E WA],
                     ISNULL(ed.nWO, 0) AS WO,
                     ISNULL(es.nEarned, 0) AS [Month Earned],
                     ISNULL(ed.nOTDays, 0) AS Sunday,
@@ -11284,6 +11376,12 @@ def get_salary_reports():
                     ISNULL(es.nOTPay, 0) AS OTPay,
                     ISNULL(es.nAllowance, 0) AS [Other Allowance],
                     ISNULL(es.nGrossPay, 0) AS [Tot Earn],
+                    ISNULL(es.nPFGrossPay, 0) AS [PF Salary],
+                    CASE WHEN ISNULL(es.nPFGrossPay, 0) > {PF_WAGE_CEILING} THEN {PF_WAGE_CEILING}.0
+                         ELSE ISNULL(es.nPFGrossPay, 0) END AS [PF Salary (max {PF_WAGE_CEILING})],
+                    ROUND(ISNULL(es.nEarned, 0) * 0.50, 0) + ROUND(ISNULL(es.nEarned, 0) * 0.25, 0)
+                        + ROUND(ISNULL(es.nEarned, 0) * 0.15, 0) AS [ESI Salary],
+                    ISNULL(es.nESIGrossPay, 0) AS [ESI Salary (gross <= {ESI_GROSS_LIMIT})],
                     ISNULL(es.nPF, 0) AS EPF,
                     ISNULL(es.nESI, 0) AS ESI,
                     ISNULL(es.nProTax, 0) AS Ptax,
@@ -11398,20 +11496,17 @@ def get_statutory_reports():
                     ISNULL(t.UANNo, '') AS [UAN],
                     ev.nEmpNo AS [Member Id],
                     ev.vName AS [Member Name],
-                    ROUND(ISNULL(es.nPFGrossPay, 0), 0) AS [Gross Wages],
-                    ROUND(CASE WHEN ISNULL(es.nPFGrossPay, 0) > 15000 THEN 15000.0 ELSE ISNULL(es.nPFGrossPay, 0) END, 0) AS [EPF Wages],
-                    ROUND(CASE WHEN ISNULL(es.nPFGrossPay, 0) > 15000 THEN 15000.0 ELSE ISNULL(es.nPFGrossPay, 0) END, 0) AS [EPS Wages],
+                    ROUND(ISNULL(es.nGrossPay, 0), 0) AS [Gross Wages],
+                    ROUND(CASE WHEN ISNULL(es.nPFGrossPay, 0) > {PF_WAGE_CEILING} THEN {PF_WAGE_CEILING}.0 ELSE ISNULL(es.nPFGrossPay, 0) END, 0) AS [EPF Wages],
+                    ROUND(CASE WHEN ISNULL(es.nPFGrossPay, 0) > {EPS_WAGE_CEILING} THEN {EPS_WAGE_CEILING}.0 ELSE ISNULL(es.nPFGrossPay, 0) END, 0) AS [EPS Wages],
                     ROUND(ISNULL(es.nPF, 0), 0) AS [EPF Contribution 12pct],
                     ROUND(
-                        CASE WHEN ISNULL(es.nPFGrossPay, 0) > 15000 THEN 15000.0 ELSE ISNULL(es.nPFGrossPay, 0) END * 0.0833
+                        CASE WHEN ISNULL(es.nPFGrossPay, 0) > {EPS_WAGE_CEILING} THEN {EPS_WAGE_CEILING}.0 ELSE ISNULL(es.nPFGrossPay, 0) END * 0.0833
                     , 0) AS [EPS Cont Remitted],
-                    ROUND(
-                        CASE WHEN ISNULL(es.nPFGrossPay, 0) > 15000 THEN 15000.0 ELSE ISNULL(es.nPFGrossPay, 0) END * 0.0367
-                    , 0) AS [EPF Cont Remitted],
+                    ROUND(ISNULL(es.nPF, 0), 0) AS [EPF Cont Remitted],
                     ROUND(
                         ISNULL(es.nPF, 0) -
-                        ROUND(CASE WHEN ISNULL(es.nPFGrossPay, 0) > 15000 THEN 15000.0 ELSE ISNULL(es.nPFGrossPay, 0) END * 0.0833, 0) -
-                        ROUND(CASE WHEN ISNULL(es.nPFGrossPay, 0) > 15000 THEN 15000.0 ELSE ISNULL(es.nPFGrossPay, 0) END * 0.0367, 0)
+                        ROUND(CASE WHEN ISNULL(es.nPFGrossPay, 0) > {EPS_WAGE_CEILING} THEN {EPS_WAGE_CEILING}.0 ELSE ISNULL(es.nPFGrossPay, 0) END * 0.0833, 0)
                     , 0) AS [EPF EPS Diff Remitted],
                     ISNULL(es.nLOPDays, 0) AS [NCP Days],
                     0 AS [Refund of Advances]
@@ -11450,12 +11545,12 @@ def get_statutory_reports():
                     COUNT(DISTINCT es.nEmp_id) AS [No of Employees],
                     ROUND(SUM(ISNULL(es.nPFGrossPay, 0)), 0) AS [Total PF Gross],
                     ROUND(SUM(ISNULL(es.nPF, 0)), 0) AS [Employee PF 12pct],
-                    ROUND(SUM(
-                        CASE WHEN ISNULL(es.nPFGrossPay, 0) > 15000 THEN 15000.0 ELSE ISNULL(es.nPFGrossPay, 0) END * 0.0833
-                    ), 0) AS [EPS 8.33pct],
-                    ROUND(SUM(
-                        CASE WHEN ISNULL(es.nPFGrossPay, 0) > 15000 THEN 15000.0 ELSE ISNULL(es.nPFGrossPay, 0) END * 0.0367
-                    ), 0) AS [EPF Diff 3.67pct],
+                    ROUND(SUM(ROUND(
+                        CASE WHEN ISNULL(es.nPFGrossPay, 0) > {EPS_WAGE_CEILING} THEN {EPS_WAGE_CEILING}.0 ELSE ISNULL(es.nPFGrossPay, 0) END * 0.0833
+                    , 0)), 0) AS [EPS 8.33pct],
+                    ROUND(SUM(ISNULL(es.nPF_F, 0) - ROUND(
+                        CASE WHEN ISNULL(es.nPFGrossPay, 0) > {EPS_WAGE_CEILING} THEN {EPS_WAGE_CEILING}.0 ELSE ISNULL(es.nPFGrossPay, 0) END * 0.0833
+                    , 0)), 0) AS [Employer EPF (12pct - EPS)],
                     ROUND(SUM(ISNULL(es.nPF_A, 0)), 0) AS [PF Admin],
                     ROUND(SUM(ISNULL(es.nPF_S, 0)), 0) AS [EDLI],
                     ROUND(SUM(ISNULL(es.nVPF, 0)), 0) AS [VPF],
@@ -11583,6 +11678,9 @@ def ensure_client_review_schema():
             "IF COL_LENGTH('dbo.users','el_entitlement') IS NULL ALTER TABLE dbo.users ADD el_entitlement DECIMAL(6,1) NULL",
             "IF COL_LENGTH('dbo.users','notice_period_days') IS NULL ALTER TABLE dbo.users ADD notice_period_days INT NULL",
             "IF COL_LENGTH('dbo.EAddress','vDistrict') IS NULL ALTER TABLE dbo.EAddress ADD vDistrict NVARCHAR(100) NULL",
+            # 12-12-2026 feedback: College / University are typed - allow full names
+            "IF COL_LENGTH('dbo.Colleges','vCollege') < 400 ALTER TABLE dbo.Colleges ALTER COLUMN vCollege NVARCHAR(200) NULL",
+            "IF COL_LENGTH('dbo.Universities','vUniversity') < 400 ALTER TABLE dbo.Universities ALTER COLUMN vUniversity NVARCHAR(200) NULL",
             "IF COL_LENGTH('dbo.canteen_logs','quantity') IS NULL ALTER TABLE dbo.canteen_logs ADD quantity INT NULL",
             "IF COL_LENGTH('dbo.canteen_logs','remarks') IS NULL ALTER TABLE dbo.canteen_logs ADD remarks NVARCHAR(500) NULL",
             "IF COL_LENGTH('dbo.canteen_logs','entry_source') IS NULL ALTER TABLE dbo.canteen_logs ADD entry_source NVARCHAR(20) NULL",
@@ -11614,7 +11712,10 @@ def ensure_client_review_schema():
                    updated_at DATETIME2(0) DEFAULT GETDATE())""",
         ]
         for s in stmts:
-            cur.execute(s)
+            try:
+                cur.execute(s)
+            except Exception as se:
+                logger.error(f'ensure_client_review_schema statement failed: {se} :: {s[:80]}')
         for code, name, calc, desc, sort in DEFAULT_DEDUCTION_TYPES:
             cur.execute("""IF NOT EXISTS (SELECT 1 FROM deduction_types WHERE code = ?)
                            INSERT INTO deduction_types (code, name, calc_type, description, sort_order)

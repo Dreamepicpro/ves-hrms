@@ -147,6 +147,8 @@ const DeductionsEditor = ({ formData, setFormData, sal, money }) => {
 // rounded the same way the Excel does (ROUND / ROUNDUP).
 // ---------------------------------------------------------------------------
 const round0 = (n) => Math.round(n);
+export const PF_WAGE_CEILING = 25000;  // PF salary (Basic & DA) ceiling - client's PF model
+export const ESI_GROSS_LIMIT = 21000;  // ESI applies only when gross <= 21,000
 const roundUp0 = (n) => Math.ceil(n - 1e-9);
 
 export const computeSalaryFromGross = (grossInput) => {
@@ -156,11 +158,12 @@ export const computeSalaryFromGross = (grossInput) => {
   const oa = round0(gross * 0.15);                       // E: Other Allowance
   const wa = round0(gross * 0.10);                       // F: Washing Allowance
   const per_day_salary = round0(gross / 26);            // G: Per Day Salary
-  const esi_salary_base = gross - wa;                    // H: ESI Salary (gross - WA)
-  const esi_salary = gross <= 21000 ? esi_salary_base : 0; // I: ESI applicable only if gross<=21000
-  const pf_salary_base = basic_da + oa;                  // J: PF Salary (Basic&DA + OA)
-  const pf_salary = pf_salary_base <= 15000 ? pf_salary_base : 15000; // K: capped at 15000
-  const esi_deduction = roundUp0(esi_salary * 0.0075);  // L: employee ESI 0.75%
+  // PF / ESI per the client's 'PF Calculation Model.xlsx' (12-12-2026)
+  const esi_salary_base = basic_da + hra + oa;           // H: ESI Salary (BA&DA + HRA + OA)
+  const esi_salary = gross <= ESI_GROSS_LIMIT ? esi_salary_base : 0; // I: ESI only if gross<=21000
+  const pf_salary_base = basic_da;                       // J: PF Salary = Basic & DA
+  const pf_salary = Math.min(pf_salary_base, PF_WAGE_CEILING); // K: capped at 25,000
+  const esi_deduction = round0(esi_salary * 0.0075);    // L: employee ESI 0.75%
   const pf_deduction = round0(pf_salary * 0.12);        // M: employee PF 12%
   const esi_contribution = roundUp0(esi_salary * 0.0325); // N: employer ESI 3.25%
   const pf_contribution = pf_deduction;                 // O: employer PF == employee PF
@@ -199,6 +202,30 @@ const applySalaryToForm = (gross) => {
     ctc: c.ctc,
     ot_wage: c.ot_wage_per_hour,
   };
+};
+
+// "Others" option for Department / Designation (client feedback 12-12-2026)
+const isOthers = (list, id, nameKey) => {
+  if (!id) return false;
+  const row = (list || []).find(x => String(x.id) === String(id));
+  return !!row && String(row[nameKey] || '').trim().toLowerCase() === 'others';
+};
+
+// Designations of the selected department (+ ones not tied to a department, e.g. Others).
+// The employee's current designation is always kept in the list.
+const designationsForDept = (list, deptId, currentId) => {
+  const all = list || [];
+  if (!deptId) {
+    const seen = new Set();
+    return all.filter(d => {
+      const k = String(d.designation_name || '').trim().toLowerCase();
+      if (seen.has(k) && String(d.id) !== String(currentId)) return false;
+      seen.add(k);
+      return true;
+    });
+  }
+  return all.filter(d => d.department_id == null || String(d.department_id) === String(deptId)
+    || String(d.id) === String(currentId));
 };
 
 export const AddEditEmployeeModal = ({
@@ -460,12 +487,18 @@ export const AddEditEmployeeModal = ({
                   <option value="">Select</option>
                   {(masterData.departments || []).map(d => <option key={d.id} value={d.id}>{d.department_name}</option>)}
                 </select>
+                {isOthers(masterData.departments, formData.department_id, 'department_name') && (
+                  <input type="text" value={formData.department_other || ''} onChange={(e) => handleChange('department_other', e.target.value)} className={inputClass(formErrors.department_other) + ' mt-2'} placeholder="Type the department name" maxLength="50" />
+                )}
               </FormField>
               <FormField label="Designation">
                 <select value={formData.designation_id || ''} onChange={(e) => handleChange('designation_id', e.target.value)} className={selectClass}>
                   <option value="">Select</option>
-                  {(masterData.designations || []).map(d => <option key={d.id} value={d.id}>{d.designation_name}</option>)}
+                  {designationsForDept(masterData.designations, formData.department_id, formData.designation_id).map(d => <option key={d.id} value={d.id}>{d.designation_name}</option>)}
                 </select>
+                {isOthers(masterData.designations, formData.designation_id, 'designation_name') && (
+                  <input type="text" value={formData.designation_other || ''} onChange={(e) => handleChange('designation_other', e.target.value)} className={inputClass(formErrors.designation_other) + ' mt-2'} placeholder="Type the designation" maxLength="100" />
+                )}
               </FormField>
 
               <FormField label="Grade">
@@ -529,8 +562,8 @@ export const AddEditEmployeeModal = ({
               <FormField label="PF Number">
                 <input type="text" value={formData.pf_number || ''} onChange={(e) => handleChange('pf_number', e.target.value)} className={selectClass} />
               </FormField>
-              <FormField label="UAN">
-                <input type="text" value={formData.uan_number || ''} onChange={(e) => handleChange('uan_number', e.target.value)} className={selectClass} />
+              <FormField label="UAN Number" hint={formData.uan_number && formData.uan_number.length !== 12 ? `Must be exactly 12 digits (${formData.uan_number.length} entered)` : 'Exactly 12 digits'}>
+                <input type="text" inputMode="numeric" value={formData.uan_number || ''} onChange={(e) => handleChange('uan_number', e.target.value.replace(/\D/g, '').slice(0, 12))} className={inputClass(formErrors.uan_number || (formData.uan_number && formData.uan_number.length !== 12))} maxLength="12" placeholder="12-digit UAN" />
               </FormField>
               <FormField label="PF Joining Date">
                 <input type="date" value={formData.pf_joining_date || ''} onChange={(e) => handleChange('pf_joining_date', e.target.value)} className={selectClass} />
@@ -621,7 +654,7 @@ export const AddEditEmployeeModal = ({
               <FormField label="ESI Salary">
                 <input type="text" value={money(sal.esi_salary)} readOnly className={readOnlyClass} />
               </FormField>
-              <FormField label="PF Salary (cap 15000)">
+              <FormField label="PF Salary (Basic & DA, max 25,000)">
                 <input type="text" value={money(sal.pf_salary)} readOnly className={readOnlyClass} />
               </FormField>
 
@@ -931,17 +964,11 @@ export const AddEditEmployeeModal = ({
                       {lookupData.qualBranches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
                     </select>
                   </FormField>
-                  <FormField label="College/School">
-                    <select value={rec.college_id || ''} onChange={(e) => { const updated = [...(formData.education_records || [])]; updated[idx] = { ...rec, college_id: e.target.value }; handleChange('education_records', updated); }} className={selectClass}>
-                      <option value="">Select</option>
-                      {lookupData.colleges.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                    </select>
+                  <FormField label="College/School" hint="Type the name (suggestions shown)">
+                    <input type="text" list="college-options" value={rec.college_name ?? (lookupData.colleges.find(c => String(c.id) === String(rec.college_id))?.name || '')} onChange={(e) => { const updated = [...(formData.education_records || [])]; updated[idx] = { ...rec, college_name: e.target.value, college_id: '' }; handleChange('education_records', updated); }} className={selectClass} maxLength="200" placeholder="Type college / school name" />
                   </FormField>
-                  <FormField label="University/Board">
-                    <select value={rec.university_id || ''} onChange={(e) => { const updated = [...(formData.education_records || [])]; updated[idx] = { ...rec, university_id: e.target.value }; handleChange('education_records', updated); }} className={selectClass}>
-                      <option value="">Select</option>
-                      {lookupData.universities.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
-                    </select>
+                  <FormField label="University/Board" hint="Type the name (suggestions shown)">
+                    <input type="text" list="university-options" value={rec.university_name ?? (lookupData.universities.find(u => String(u.id) === String(rec.university_id))?.name || '')} onChange={(e) => { const updated = [...(formData.education_records || [])]; updated[idx] = { ...rec, university_name: e.target.value, university_id: '' }; handleChange('education_records', updated); }} className={selectClass} maxLength="200" placeholder="Type university / board name" />
                   </FormField>
                   <FormField label="Year">
                     <input type="text" value={rec.year_of_completion || ''} onChange={(e) => { const updated = [...(formData.education_records || [])]; updated[idx] = { ...rec, year_of_completion: e.target.value }; handleChange('education_records', updated); }} className={selectClass} maxLength="4" placeholder="2020" />
@@ -951,7 +978,9 @@ export const AddEditEmployeeModal = ({
                   </FormField>
                 </div>
               ))}
-              <button type="button" onClick={() => handleChange('education_records', [...(formData.education_records || []), { qualification_id: '', branch_id: '', college_id: '', university_id: '', year_of_completion: '', percentage: '' }])} className="px-4 py-2 bg-blue-50 text-blue-600 border border-blue-200 rounded-lg hover:bg-blue-100">
+              <datalist id="college-options">{lookupData.colleges.map(c => <option key={c.id} value={c.name} />)}</datalist>
+              <datalist id="university-options">{lookupData.universities.map(u => <option key={u.id} value={u.name} />)}</datalist>
+              <button type="button" onClick={() => handleChange('education_records', [...(formData.education_records || []), { qualification_id: '', branch_id: '', college_id: '', college_name: '', university_id: '', university_name: '', year_of_completion: '', percentage: '' }])} className="px-4 py-2 bg-blue-50 text-blue-600 border border-blue-200 rounded-lg hover:bg-blue-100">
                 <i className="fas fa-plus mr-2"></i>Add Education Record
               </button>
               {(formData.education_records || []).length === 0 && <p className="text-gray-400 text-sm mt-2 italic">No education records added yet.</p>}
