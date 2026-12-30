@@ -26,7 +26,7 @@ const AdminDashboard = () => {
       // Fetch real data from APIs
       const [statsResponse, usersResponse] = await Promise.all([
         apiClient.get('/api/hr/dashboard/stats'),
-        apiClient.get('/api/hr/employees/search?status=all&per_page=100')
+        apiClient.get('/api/hr/employees/search?status=all&per_page=5000')
       ]);
 
       if (usersResponse?.data) {

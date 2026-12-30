@@ -11,6 +11,9 @@ const EmployeeDashboard = () => {
   const [leaveRequests, setLeaveRequests] = useState([]);
   const [uploadedDocs, setUploadedDocs] = useState([]);
   const [attendanceData, setAttendanceData] = useState([]);
+  const [myRequests, setMyRequests] = useState([]);
+  const [requestForm, setRequestForm] = useState({ request_type: 'Equipment Request', subject: '', description: '' });
+  const [requestMessage, setRequestMessage] = useState(null);
   const [loading, setLoading] = useState(true);
 
   // Calendar state
@@ -19,9 +22,9 @@ const EmployeeDashboard = () => {
   const [holidays, setHolidays] = useState([]);
 
   // Employee category and meal entitlement
-  const [employeeCategory, setEmployeeCategory] = useState('W001'); // W001, S001, M001, T001
+  const [employeeCategory, setEmployeeCategory] = useState('');
   const [shift, setShift] = useState('1'); // 1, 2, 3
-  const [leaveBalance, setLeaveBalance] = useState(12);
+  const [leaveBalance, setLeaveBalance] = useState(0);
   const [todayMealToken, setTodayMealToken] = useState(null);
 
   // Meal Token Modal States
@@ -86,22 +89,7 @@ const EmployeeDashboard = () => {
     return mealMap[String(shiftNum)] || 'N/A';
   };
 
-  // Leave entitlement based on category
-  const getLeaveEntitlement = (category) => {
-    const entitlementMap = {
-      'S001': { leaves: 12, description: 'Staff' },
-      'W001': { leaves: 12, description: 'Worker/Operator' },
-      'M001': { leaves: 0, description: 'Migrant Worker' },
-      'T001': { leaves: 0, description: 'Trainee' }
-    };
-    return entitlementMap[category] || { leaves: 0, description: 'Unknown' };
-  };
-
-  // Check if employee is eligible for meal token
-  // All workers, migrants, hostel boys are eligible via canteen app
-  const isMealEligible = (category) => {
-    return ['W001', 'M001', 'T001'].includes(category) || category !== 'S001';
-  };
+  const shiftLabel = employeeShiftInfo?.shift_name || `Shift ${shift}`;
 
   // Generate Token ID for display
   const generateTokenId = () => {
@@ -146,35 +134,26 @@ const EmployeeDashboard = () => {
     }
   };
 
-  // Generate mock token history for demo
-  const generateMockTokenHistory = () => {
-    const history = [];
-    const today = new Date();
-    for (let i = 0; i < 20; i++) {
-      const date = new Date(today);
-      date.setDate(date.getDate() - i);
-      const statuses = ['Used', 'Used', 'Used', 'Issued', 'Cancelled'];
-      history.push({
-        id: i + 1,
-        token_date: date.toISOString().slice(0, 10),
-        shift: shift,
-        meal_type: getMealType(shift),
-        status: i === 0 ? 'Issued' : statuses[Math.floor(Math.random() * statuses.length)],
-        generated_at: date.toISOString(),
-        used_at: statuses[Math.floor(Math.random() * statuses.length)] === 'Used' ? date.toISOString() : null
-      });
+  // Requests to HR
+  const fetchMyRequests = async () => {
+    try {
+      const response = await apiClient.get('/api/custom-requests');
+      setMyRequests(response?.data?.requests || []);
+    } catch (error) {
+      console.error('Error fetching requests:', error);
     }
-    return history;
   };
 
-  // Calculate token summary from history
-  const calculateTokenSummary = (history) => {
-    const summary = {
-      issued: history.filter(t => t.status === 'Issued').length,
-      used: history.filter(t => t.status === 'Used').length,
-      cancelled: history.filter(t => t.status === 'Cancelled').length
-    };
-    setTokenSummary(summary);
+  const handleRequestSubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const response = await apiClient.post('/api/custom-requests', requestForm);
+      setRequestMessage({ ok: true, text: response.data.message });
+      setRequestForm({ request_type: 'Equipment Request', subject: '', description: '' });
+      fetchMyRequests();
+    } catch (error) {
+      setRequestMessage({ ok: false, text: error.response?.data?.error || 'Could not send the request. Please try again.' });
+    }
   };
 
   // Handle Show Token button click
@@ -411,55 +390,13 @@ const EmployeeDashboard = () => {
         const records = response.data.records || [];
         setPunchRecords(records);
 
-        // Process punch records into daily attendance data for calendar
-        // Group by date and find first check-in and last check-out
-        const dailyMap = {};
-        records.forEach(record => {
-          const date = record.punch_date;
-          if (!dailyMap[date]) {
-            dailyMap[date] = { checkIns: [], checkOuts: [] };
-          }
-          if (record.direction?.toLowerCase() === 'in') {
-            dailyMap[date].checkIns.push(record.punch_time);
-          } else {
-            dailyMap[date].checkOuts.push(record.punch_time);
-          }
-        });
-
-        // Convert to attendanceData format for calendar with OT calculation
-        const calendarData = Object.entries(dailyMap).map(([date, times]) => {
-          const checkIn = times.checkIns.length > 0 ? times.checkIns.sort()[0] : null;
-          const checkOut = times.checkOuts.length > 0 ? times.checkOuts.sort().reverse()[0] : null;
-
-          // Format time to HH:MM only (remove seconds)
-          const formatTime = (time) => time ? time.substring(0, 5) : '--:--';
-
-          // Calculate hours if both check-in and check-out exist
-          let hours = 0;
-          let otHours = 0;
-          if (checkIn && checkOut) {
-            const inTime = new Date(`2000-01-01 ${checkIn}`);
-            const outTime = new Date(`2000-01-01 ${checkOut}`);
-            hours = Math.round((outTime - inTime) / (1000 * 60 * 60) * 10) / 10;
-
-            // Calculate OT for W001 (Worker) category only
-            // OT = hours worked - OT threshold (from shift config, converted from minutes)
-            if (employeeCategory === 'W001' && hours > otThreshold) {
-              otHours = Math.round((hours - otThreshold) * 10) / 10;
-            }
-          }
-
-          return {
-            date: date,
-            checkIn: formatTime(checkIn),
-            checkOut: formatTime(checkOut),
-            status: checkIn ? 'Present' : 'Absent',
-            hours: hours > 0 ? hours : 0,
-            otHours: otHours
-          };
-        });
-
-        setAttendanceData(calendarData);
+        // Day by day record from the server: night shifts, HR corrections, leave and overtime included
+        const summary = await apiClient.get(`/api/attendance/summary?month=${month + 1}&year=${year}`);
+        const time = (t) => t ? t.substring(0, 5) : '--:--';
+        setAttendanceData((summary?.data?.days || []).map(d => ({
+          date: d.date, checkIn: time(d.check_in), checkOut: time(d.check_out),
+          status: d.status, hours: d.hours, otHours: d.ot_hours
+        })));
       }
     } catch (error) {
       console.error('Error fetching punch records:', error);
@@ -491,11 +428,9 @@ const EmployeeDashboard = () => {
 
       if (response?.data?.shift) {
         setEmployeeShiftInfo(response.data.shift);
-        // nOTAft is stored in minutes, convert to hours
-        const otMinutes = response.data.shift.ot_after_hours || 480; // default 480 min = 8 hours
-        const otHours = otMinutes / 60;
-        setOtThreshold(otHours);
-        console.log(`OT Threshold loaded: ${otMinutes} mins = ${otHours} hours`);
+        // Overtime starts after the shift length. 8.3 in the shift table means 8 hours 30 minutes
+        const len = Number(response.data.shift.shift_hours) || 8;
+        setOtThreshold(Math.floor(len) + (len % 1) * 100 / 60);
       }
     } catch (error) {
       console.error('Error fetching employee shift:', error);
@@ -689,8 +624,18 @@ const EmployeeDashboard = () => {
     fetchEmployeeShift(); // Fetch OT threshold from shift config
     fetchPunchRecords();
     fetchPunchSummary();
+    fetchMyRequests();
+    fetchTokenHistory();
     fetchHolidays(); // Fetch holidays for calendar
   }, []);
+
+  // Lists reload each time their tab opens, so HR's answers show without signing in again
+  useEffect(() => {
+    if (activeTab === 'leave-request' || activeTab === 'leave-history') { fetchLeaveRequests(); fetchLeaveHistory(); fetchLeaveBalance(); }
+    if (activeTab === 'documents') fetchDocuments();
+    if (activeTab === 'custom-requests') fetchMyRequests();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
 
   // Refetch punch records when calendar month changes
   useEffect(() => {
@@ -716,9 +661,9 @@ const EmployeeDashboard = () => {
         const categoryResponse = await apiClient.get('/api/employee/category');
 
         if (categoryResponse?.data) {
-          setEmployeeCategory(categoryResponse.data.employee_category || 'W001');
+          setEmployeeCategory(categoryResponse.data.employee_category || 'Not set');
           setShift(categoryResponse.data.shift || '1');
-          setLeaveBalance(categoryResponse.data.leave_balance || 12);
+          setLeaveBalance(categoryResponse.data.leave_balance || 0);
         }
       } catch (error) {
         console.error('Error fetching employee category:', error);
@@ -841,7 +786,7 @@ const EmployeeDashboard = () => {
                   <div>
                     <p className="text-sm font-medium text-gray-600">Category</p>
                     <p className="text-xl font-bold text-gray-900">{employeeCategory}</p>
-                    <p className="text-sm" style={{ color: '#2e7d32' }}>{getLeaveEntitlement(employeeCategory).description}</p>
+                    <p className="text-sm" style={{ color: '#2e7d32' }}>{employeeShiftInfo?.shift_name || 'Shift not set'}</p>
                   </div>
                   <div className="h-12 w-12 rounded-lg flex items-center justify-center" style={{ backgroundColor: 'rgba(46, 125, 50, 0.1)' }}>
                     <i className="fas fa-id-badge text-xl" style={{ color: '#2e7d32' }}></i>
@@ -853,7 +798,7 @@ const EmployeeDashboard = () => {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-sm font-medium text-gray-600">This Month</p>
-                    <p className="text-2xl font-bold text-gray-900">22 Days</p>
+                    <p className="text-2xl font-bold text-gray-900">{attendanceSummary.present} Days</p>
                     <p className="text-sm text-green-600">Present</p>
                   </div>
                   <div className="h-12 w-12 rounded-lg flex items-center justify-center" style={{ backgroundColor: 'rgba(46, 125, 50, 0.1)' }}>
@@ -868,7 +813,7 @@ const EmployeeDashboard = () => {
                     <p className="text-sm font-medium text-gray-600">Leave Balance</p>
                     <p className="text-2xl font-bold text-gray-900">{leaveBalance} Days</p>
                     <p className="text-sm text-blue-600">
-                      {employeeCategory === 'M001' || employeeCategory === 'T001' ? 'Not Eligible' : 'Available'}
+                      Available
                     </p>
                   </div>
                   <div className="h-12 w-12 bg-blue-100 rounded-lg flex items-center justify-center">
@@ -882,10 +827,10 @@ const EmployeeDashboard = () => {
                   <div>
                     <p className="text-sm font-medium text-gray-600">Meal Today</p>
                     <p className="text-xl font-bold text-gray-900">
-                      {isMealEligible(employeeCategory) ? getMealType(shift) : 'N/A'}
+                      {getMealType(shift)}
                     </p>
-                    <p className="text-sm" style={{ color: isMealEligible(employeeCategory) ? '#10B981' : '#6B7280' }}>
-                      {isMealEligible(employeeCategory) ? `Shift ${shift}` : 'Not Eligible'}
+                    <p className="text-sm" style={{ color: '#10B981' }}>
+                      {shiftLabel}
                     </p>
                   </div>
                   <div className="h-12 w-12 bg-green-100 rounded-lg flex items-center justify-center">
@@ -929,22 +874,6 @@ const EmployeeDashboard = () => {
 
         {activeTab === 'leave-request' && (
           <div>
-            {/* Leave Eligibility Notice */}
-            {(employeeCategory === 'M001' || employeeCategory === 'T001') && (
-              <div className="mb-6 bg-red-50 border-l-4 border-red-500 p-4 rounded">
-                <div className="flex items-start">
-                  <i className="fas fa-exclamation-triangle text-red-600 mt-1 mr-3"></i>
-                  <div>
-                    <h4 className="text-sm font-medium text-red-800">Leave Not Eligible</h4>
-                    <p className="text-sm text-red-700 mt-1">
-                      As a {getLeaveEntitlement(employeeCategory).description} ({employeeCategory}), you are not entitled to paid leave.
-                      Any leave requests submitted will be automatically rejected.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-
             {/* Leave Balance Cards - EL Only */}
             {leaveBalanceDetails?.eligible && (
               <div className="mb-6 grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -955,7 +884,7 @@ const EmployeeDashboard = () => {
                       <p className="text-2xl font-bold text-green-800">
                         {leaveBalanceDetails.balance?.earned_leave?.available || 0}
                         <span className="text-sm font-normal text-green-700">
-                          /{leaveBalanceDetails.balance?.earned_leave?.total || 12}
+                          /{leaveBalanceDetails.balance?.earned_leave?.total || 0}
                         </span>
                       </p>
                       <p className="text-xs text-green-600 mt-1">
@@ -1207,7 +1136,7 @@ const EmployeeDashboard = () => {
               <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
                 <div className="bg-white rounded-lg shadow-md p-4 border-l-4 border-green-600">
                   <p className="text-sm text-gray-600">Total EL</p>
-                  <p className="text-xl font-bold text-green-700">{leaveBalanceDetails.balance?.earned_leave?.total || 12}</p>
+                  <p className="text-xl font-bold text-green-700">{leaveBalanceDetails.balance?.earned_leave?.total || 0}</p>
                 </div>
                 <div className="bg-white rounded-lg shadow-md p-4 border-l-4 border-green-500">
                   <p className="text-sm text-gray-600">Available</p>
@@ -1663,7 +1592,7 @@ const EmployeeDashboard = () => {
                             </div>
                           )}
                           {!holiday && dayData && (
-                            <div className={`absolute bottom-1 right-1 w-2 h-2 rounded-full ${dayData.status === 'Present' ? 'bg-green-500' : 'bg-red-500'
+                            <div className={`absolute bottom-1 right-1 w-2 h-2 rounded-full ${!['Absent', 'Leave'].includes(dayData.status) ? 'bg-green-500' : 'bg-red-500'
                               }`}></div>
                           )}
                         </div>
@@ -1871,7 +1800,7 @@ const EmployeeDashboard = () => {
                     <div className="grid grid-cols-2 gap-4">
                       <div className="text-center p-4 bg-green-50 rounded-lg">
                         <div className="text-2xl font-bold text-green-600">
-                          {attendanceData.filter(record => record.status === 'Present').length}
+                          {attendanceData.filter(record => !['Absent', 'Leave'].includes(record.status)).length}
                         </div>
                         <div className="text-sm text-gray-600">Days Present</div>
                       </div>
@@ -1889,7 +1818,7 @@ const EmployeeDashboard = () => {
                       </div>
                       <div className="text-center p-4 bg-green-50 rounded-lg">
                         <div className="text-2xl font-bold" style={{ color: '#2e7d32' }}>
-                          {((attendanceData.filter(record => record.status === 'Present').length / attendanceData.length) * 100).toFixed(0)}%
+                          {(attendanceData.length ? (attendanceData.filter(record => !['Absent', 'Leave'].includes(record.status)).length / attendanceData.length) * 100 : 0).toFixed(0)}%
                         </div>
                         <div className="text-sm text-gray-600">Attendance Rate</div>
                       </div>
@@ -1915,7 +1844,7 @@ const EmployeeDashboard = () => {
                         <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Check In</th>
                         <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Check Out</th>
                         <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Hours</th>
-                        {employeeCategory === 'W001' && (
+                        {employeeCategory !== 'Management' && (
                           <th className="px-6 py-3 text-left text-xs font-medium text-orange-600 uppercase tracking-wider">OT Hours</th>
                         )}
                         <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Notes</th>
@@ -1926,7 +1855,7 @@ const EmployeeDashboard = () => {
                         <tr key={index} className="hover:bg-gray-50">
                           <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">{record.date}</td>
                           <td className="px-6 py-4 whitespace-nowrap">
-                            <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${record.status === 'Present' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
+                            <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${!['Absent', 'Leave'].includes(record.status) ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
                               }`}>
                               {record.status}
                             </span>
@@ -1934,7 +1863,7 @@ const EmployeeDashboard = () => {
                           <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">{record.checkIn}</td>
                           <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">{record.checkOut}</td>
                           <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">{record.hours}h</td>
-                          {employeeCategory === 'W001' && (
+                          {employeeCategory !== 'Management' && (
                             <td className="px-6 py-4 whitespace-nowrap text-sm font-medium">
                               {record.otHours > 0 ? (
                                 <span className="text-orange-600 bg-orange-50 px-2 py-1 rounded">{record.otHours}h OT</span>
@@ -2055,10 +1984,10 @@ const EmployeeDashboard = () => {
                   {/* Custom Request Form */}
                   <div>
                     <h4 className="text-lg font-medium text-gray-900 mb-4">Submit Custom Request</h4>
-                    <form className="space-y-4">
+                    <form className="space-y-4" onSubmit={handleRequestSubmit}>
                       <div>
                         <label className="block text-sm font-medium text-gray-700">Request Type</label>
-                        <select className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-green-600 focus:ring-green-600">
+                        <select value={requestForm.request_type} onChange={(e) => setRequestForm({ ...requestForm, request_type: e.target.value })} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-green-600 focus:ring-green-600">
                           <option>Equipment Request</option>
                           <option>Software Access</option>
                           <option>Training Request</option>
@@ -2068,11 +1997,11 @@ const EmployeeDashboard = () => {
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-gray-700">Subject</label>
-                        <input type="text" className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-green-600 focus:ring-green-600" />
+                        <input type="text" required maxLength={200} value={requestForm.subject} onChange={(e) => setRequestForm({ ...requestForm, subject: e.target.value })} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-green-600 focus:ring-green-600" />
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-gray-700">Description</label>
-                        <textarea rows={4} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-green-600 focus:ring-green-600"></textarea>
+                        <textarea rows={4} value={requestForm.description} onChange={(e) => setRequestForm({ ...requestForm, description: e.target.value })} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-green-600 focus:ring-green-600"></textarea>
                       </div>
                       <button
                         type="submit"
@@ -2082,22 +2011,28 @@ const EmployeeDashboard = () => {
                         Submit Request
                       </button>
                     </form>
+                    {requestMessage && (
+                      <p className={`mt-3 text-sm ${requestMessage.ok ? 'text-green-700' : 'text-red-700'}`}>{requestMessage.text}</p>
+                    )}
+                    <h4 className="text-lg font-medium text-gray-900 mt-6 mb-2">My Requests</h4>
+                    {myRequests.length === 0 && <p className="text-sm text-gray-500">No requests yet.</p>}
+                    {myRequests.map(r => (
+                      <div key={r.id} className="border rounded-lg p-3 mb-2 text-sm">
+                        <div className="flex justify-between">
+                          <span className="font-medium text-gray-900">{r.subject}</span>
+                          <span className={r.status === 'Pending' ? 'text-orange-600' : r.status === 'Rejected' ? 'text-red-600' : 'text-green-700'}>{r.status}</span>
+                        </div>
+                        <p className="text-gray-500">{r.request_type}, {r.created_at}</p>
+                        {r.hr_remarks && <p className="text-gray-700">HR: {r.hr_remarks}</p>}
+                      </div>
+                    ))}
                   </div>
 
                   {/* Meal Token Management */}
                   <div>
                     <h4 className="text-lg font-medium text-gray-900 mb-4">Meal Token Management</h4>
 
-                    {!isMealEligible(employeeCategory) ? (
-                      <div className="bg-gray-50 rounded-lg p-6 text-center">
-                        <i className="fas fa-ban text-gray-400 text-4xl mb-3"></i>
-                        <h5 className="text-lg font-semibold text-gray-700 mb-2">Not Eligible for Meal Tokens</h5>
-                        <p className="text-sm text-gray-600">
-                          As a {getLeaveEntitlement(employeeCategory).description} ({employeeCategory}),
-                          you are not entitled to meal tokens.
-                        </p>
-                      </div>
-                    ) : (
+                    {(
                       <div>
                         {/* Meal Entitlement Info */}
                         <div className="bg-green-50 border-l-4 border-green-500 p-4 rounded mb-4">
@@ -2106,7 +2041,7 @@ const EmployeeDashboard = () => {
                             <div>
                               <h5 className="text-sm font-medium text-green-800">Meal Token Eligible</h5>
                               <p className="text-sm text-green-700 mt-1">
-                                Shift {shift} - Daily {getMealType(shift)} provided
+                                {shiftLabel} - Daily {getMealType(shift)} provided
                               </p>
                             </div>
                           </div>
@@ -2118,7 +2053,7 @@ const EmployeeDashboard = () => {
                             <i className="fas fa-utensils text-orange-600 text-4xl mb-2"></i>
                             <h5 className="text-xl font-bold text-gray-900">Today's Meal</h5>
                             <p className="text-2xl font-bold text-orange-600 my-2">{getMealType(shift)}</p>
-                            <p className="text-sm text-gray-600">Shift {shift} - Token Status: Pending</p>
+                            <p className="text-sm text-gray-600">{shiftLabel} - {todayMealToken ? 'Meal taken' : 'Not taken yet'}</p>
                           </div>
                         </div>
 
@@ -2187,7 +2122,7 @@ const EmployeeDashboard = () => {
                   <i className="fas fa-utensils text-3xl opacity-80"></i>
                 </div>
                 <h4 className="text-xl font-bold mb-1">{getMealType(shift)}</h4>
-                <p className="text-orange-100 text-xs mb-3">Shift {shift} - {new Date().toLocaleDateString()}</p>
+                <p className="text-orange-100 text-xs mb-3">{shiftLabel} - {new Date().toLocaleDateString()}</p>
 
                 {/* QR Code - Smaller */}
                 <div className="bg-white rounded-lg p-2 inline-block mb-3">

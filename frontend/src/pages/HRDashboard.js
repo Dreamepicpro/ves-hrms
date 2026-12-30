@@ -11,6 +11,8 @@ import ShiftAttendance from '../components/ShiftAttendance';
 import DeductionsManager from '../components/DeductionsManager';
 import ELEntitlement from '../components/ELEntitlement';
 import DailyMealEntry from '../components/DailyMealEntry';
+import Designations from '../components/Designations';
+import EmployeeRequests from '../components/EmployeeRequests';
 import ExitTracking from '../components/ExitTracking';
 import apiClient from '../utils/apiClient';
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, Legend, BarChart, Bar, XAxis, YAxis, CartesianGrid } from 'recharts';
@@ -123,6 +125,8 @@ const HRDashboard = () => {
     department: 'all'
   });
   const [processingPayroll, setProcessingPayroll] = useState(false);
+  const [payrollRun, setPayrollRun] = useState(null);
+  const [payrollWarnings, setPayrollWarnings] = useState([]);
   const [salaryConfigs, setSalaryConfigs] = useState([]);
   const [editSalaryModal, setEditSalaryModal] = useState({ show: false, employee: null });
   const [payslipModal, setPayslipModal] = useState({ show: false, data: null });
@@ -148,7 +152,6 @@ const HRDashboard = () => {
 
   useEffect(() => {
     loadHRData();
-    fetchPendingLeaves();
     fetchLookupData();
     fetchPunchRecords();
     fetchPunchSummary();
@@ -246,6 +249,14 @@ const HRDashboard = () => {
       }
     };
   }, [logout, sessionLocked]);
+
+  // Lists reload each time their tab opens, so new requests show without signing in again
+  useEffect(() => {
+    if (activeTab === 'overview') fetchPendingLeaves('Pending');
+    if (activeTab === 'leave-approvals') fetchPendingLeaves(leaveFilter);
+    if (activeTab === 'payroll-management') { fetchPayrollData(); fetchSalaryConfigs(); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
 
   // Fetch documents when Document Review tab is active
   useEffect(() => {
@@ -976,6 +987,7 @@ const HRDashboard = () => {
       if (response?.data) {
         setPayrollData(response.data.payroll || []);
         setPayrollSummary(response.data.summary || null);
+        setPayrollRun(response.data.run || null);
       }
     } catch (error) {
       console.error('Fetch payroll error:', error);
@@ -1046,29 +1058,37 @@ const HRDashboard = () => {
       }
     } catch (error) {
       console.error('Update salary error:', error);
-      alert('Failed to update salary');
+      alert(error?.response?.data?.error || 'Failed to update salary');
     }
   };
 
-  // Process/Calculate Payroll
+  // Calculate one month of payroll
   const handleProcessPayroll = async () => {
-    if (!window.confirm(`Are you sure you want to process payroll for ${payrollMonth}? This will calculate salaries based on attendance and leaves.`)) return;
+    if (!window.confirm(`Calculate payroll for ${payrollMonth} from attendance, leave, overtime and salary? You can calculate again after corrections.`)) return;
 
     setProcessingPayroll(true);
     try {
-      const response = await apiClient.post('/api/hr/payroll/calculate', { month: payrollMonth });
-
-      if (response?.data) {
-        alert(data.message);
-        fetchPayrollData(payrollMonth);
-      } else {
-        alert(data.error || 'Failed to process payroll');
-      }
+      const response = await apiClient.post('/api/hr/payroll/calculate', { month: payrollMonth }, { timeout: 180000 });
+      setPayrollWarnings(response.data.warnings || []);
+      alert(response.data.message);
+      fetchPayrollData(payrollMonth);
     } catch (error) {
       console.error('Process payroll error:', error);
-      alert('Failed to process payroll');
+      alert(error?.response?.data?.error || 'Failed to calculate payroll');
     } finally {
       setProcessingPayroll(false);
+    }
+  };
+
+  // Close a calculated month, or open it again
+  const handlePayrollStatus = async (status) => {
+    if (!window.confirm(status === 'Final' ? `Mark payroll for ${payrollMonth} as final?` : `Open payroll for ${payrollMonth} again?`)) return;
+    try {
+      const response = await apiClient.put('/api/hr/payroll/status', { month: payrollMonth, status });
+      alert(response.data.message);
+      fetchPayrollData(payrollMonth);
+    } catch (error) {
+      alert(error?.response?.data?.error || 'Failed to update the payroll status');
     }
   };
 
@@ -1096,44 +1116,22 @@ const HRDashboard = () => {
     if (!payslipModal.data) return;
 
     const payslip = payslipModal.data;
-    const content = `
-================================================================================
-                              ${payslip.company_name}
-                                   PAYSLIP
-================================================================================
-Month: ${payslip.month}                              Generated: ${payslip.generated_on}
---------------------------------------------------------------------------------
-EMPLOYEE DETAILS
---------------------------------------------------------------------------------
-Employee ID    : ${payslip.employee.employee_id}
-Name           : ${payslip.employee.name}
-Department     : ${payslip.employee.department || 'N/A'}
-Designation    : ${payslip.employee.designation || 'N/A'}
-Date of Joining: ${payslip.employee.date_of_joining || 'N/A'}
-
---------------------------------------------------------------------------------
-ATTENDANCE SUMMARY
---------------------------------------------------------------------------------
-Working Days   : ${payslip.attendance.working_days || 26}
-Days Worked    : ${payslip.attendance.days_worked}
-Leave Days     : ${payslip.attendance.leave_days}
-
---------------------------------------------------------------------------------
-EARNINGS                                    DEDUCTIONS
---------------------------------------------------------------------------------
-Basic Salary   : ₹${payslip.earnings.basic_salary.toLocaleString()}      PF             : ₹${payslip.deductions.provident_fund.toLocaleString()}
-HRA            : ₹${payslip.earnings.hra.toLocaleString()}      Professional Tax: ₹${payslip.deductions.professional_tax.toLocaleString()}
-Conveyance     : ₹${payslip.earnings.conveyance_allowance.toLocaleString()}      LOP Deduction  : ₹${payslip.deductions.lop_deduction?.toLocaleString() || '0'}
-Medical        : ₹${payslip.earnings.medical_allowance.toLocaleString()}
-Overtime       : ₹${payslip.earnings.overtime_pay.toLocaleString()}
---------------------------------------------------------------------------------
-Total Earnings : ₹${payslip.earnings.total_earnings.toLocaleString()}      Total Deductions: ₹${payslip.deductions.total_deductions.toLocaleString()}
-
-================================================================================
-                         NET PAY: ₹${payslip.net_pay.toLocaleString()}
-================================================================================
-This is a computer-generated payslip and does not require a signature.
-    `;
+    const money = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 });
+    const line = '-'.repeat(60);
+    const row = (label, value) => `${String(label).padEnd(34)}${String(value).padStart(26)}`;
+    const content = [
+      payslip.company_name, `PAYSLIP ${payslip.month}`, line,
+      row('Employee ID', payslip.employee.employee_id), row('Name', payslip.employee.name),
+      row('Department', payslip.employee.department || 'N/A'), row('Designation', payslip.employee.designation || 'N/A'),
+      row('Date of Joining', payslip.employee.date_of_joining || 'N/A'), row('Monthly Salary', money(payslip.monthly_salary)), line,
+      row('Working Days', payslip.attendance.working_days), row('Days Worked', payslip.attendance.days_worked),
+      row('Paid Holidays', payslip.attendance.holidays), row('Leave Days', payslip.attendance.leave_days),
+      row('Overtime Hours', payslip.attendance.ot_hours), line, 'EARNINGS',
+      ...payslip.earnings.lines.map((x) => row(x.label, money(x.amount))), row('Total Earnings', money(payslip.earnings.total_earnings)), line, 'DEDUCTIONS',
+      ...payslip.deductions.lines.map((x) => row(x.label, money(x.amount))), row('Total Deductions', money(payslip.deductions.total_deductions)), line,
+      row('NET PAY (Rs.)', money(payslip.net_pay)), line,
+      'This is a computer-generated payslip and does not require a signature.', ''
+    ].join('\r\n');
 
     const blob = new Blob([content], { type: 'text/plain' });
     const url = window.URL.createObjectURL(blob);
@@ -1230,7 +1228,6 @@ This is a computer-generated payslip and does not require a signature.
                   if (tab.id === 'employee-mgmt') fetchEmployeeList();
                   if (tab.id === 'company-attendance') fetchHrAttendance();
                   if (tab.id === 'reports') fetchReport(reportType);
-                  if (tab.id === 'payroll-management') { fetchPayrollData(); fetchSalaryConfigs(); }
                 }}
                 className={`py-4 px-1 border-b-2 font-medium text-sm whitespace-nowrap ${activeTab === tab.id
                   ? 'text-blue-600 border-blue-500'
@@ -1264,7 +1261,7 @@ This is a computer-generated payslip and does not require a signature.
                   <div>
                     <p className="text-sm font-medium text-gray-600">Total Employees</p>
                     <p className="text-2xl font-bold text-gray-900">{stats.totalEmployees}</p>
-                    <p className="text-sm" style={{ color: '#4169E1' }}>Active Staff</p>
+                    <p className="text-sm" style={{ color: '#4169E1' }}>Including people who left</p>
                   </div>
                   <div className="h-12 w-12 rounded-lg flex items-center justify-center" style={{ backgroundColor: 'rgba(65, 105, 225, 0.1)' }}>
                     <i className="fas fa-users text-xl" style={{ color: '#4169E1' }}></i>
@@ -1278,8 +1275,8 @@ This is a computer-generated payslip and does not require a signature.
                     <p className="text-sm font-medium text-gray-600">Present Today</p>
                     <p className="text-2xl font-bold text-gray-900">{stats.presentToday}</p>
                     <p className="text-sm text-green-600">
-                      {stats.totalEmployees > 0
-                        ? `Attendance: ${Math.round((stats.presentToday / stats.totalEmployees) * 100)}%`
+                      {stats.activeEmployees > 0
+                        ? `Attendance: ${Math.round((stats.presentToday / stats.activeEmployees) * 100)}%`
                         : 'Loading...'}
                     </p>
                   </div>
@@ -1336,7 +1333,7 @@ This is a computer-generated payslip and does not require a signature.
                   <p className="text-sm font-medium text-gray-900">Manage Payroll</p>
                 </button>
                 <button
-                  onClick={() => setActiveTab('employee-database')}
+                  onClick={() => setActiveTab('employee-master')}
                   className="bg-purple-50 hover:bg-purple-100 border border-purple-200 rounded-lg p-4 text-center transition-colors"
                 >
                   <i className="fas fa-database text-purple-600 text-2xl mb-2"></i>
@@ -1923,7 +1920,7 @@ This is a computer-generated payslip and does not require a signature.
             <div className="flex flex-wrap justify-between items-center mb-6 gap-4">
               <div>
                 <h2 className="text-2xl font-bold text-gray-900">Payroll Management</h2>
-                <p className="text-gray-600">View salary data from eHR system. Sync punch data for accurate OT calculation.</p>
+                <p className="text-gray-600">Calculate monthly payroll from attendance, leave, overtime and salary.</p>
               </div>
               <div className="flex gap-3 items-center flex-wrap">
                 <div>
@@ -1931,7 +1928,7 @@ This is a computer-generated payslip and does not require a signature.
                   <input
                     type="month"
                     value={payrollMonth}
-                    onChange={(e) => setPayrollMonth(e.target.value)}
+                    onChange={(e) => { setPayrollMonth(e.target.value); setPayrollWarnings([]); fetchPayrollData(e.target.value, payrollSearch); }}
                     className="px-3 py-2 border border-gray-300 rounded-md"
                   />
                 </div>
@@ -1965,8 +1962,45 @@ This is a computer-generated payslip and does not require a signature.
                 >
                   <i className="fas fa-sync-alt mr-2"></i>Sync Punch & OT
                 </button>
+                {payrollRun?.source !== 'old' && payrollRun?.status !== 'Final' && (
+                  <button
+                    onClick={handleProcessPayroll}
+                    disabled={processingPayroll}
+                    className="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 mt-6 disabled:opacity-50"
+                  >
+                    <i className={`fas ${processingPayroll ? 'fa-spinner fa-spin' : 'fa-calculator'} mr-2`}></i>{processingPayroll ? 'Calculating...' : 'Calculate Payroll'}
+                  </button>
+                )}
               </div>
             </div>
+
+            {payrollRun && (
+              <div className="mb-6 bg-white rounded-lg shadow-md px-4 py-3 flex flex-wrap justify-between items-center gap-3 text-sm text-gray-700">
+                <span>
+                  {payrollRun.source === 'old' && 'This month was processed in the old software and is kept as it is.'}
+                  {payrollRun.source === 'none' && 'Payroll is not calculated for this month yet.'}
+                  {payrollRun.source === 'hrms' && (payrollRun.status === 'Final'
+                    ? `Final. Closed by ${payrollRun.finalized_by} on ${payrollRun.finalized_at}.`
+                    : `Draft. Last calculated by ${payrollRun.processed_by} on ${payrollRun.processed_at}.`)}
+                </span>
+                {payrollRun.source === 'hrms' && (
+                  <button onClick={() => handlePayrollStatus(payrollRun.status === 'Final' ? 'Draft' : 'Final')} className="px-3 py-1 border border-gray-300 rounded-md hover:bg-gray-50">
+                    {payrollRun.status === 'Final' ? 'Reopen Month' : 'Mark as Final'}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {payrollWarnings.length > 0 && (
+              <div className="mb-6 bg-yellow-50 border border-yellow-200 rounded-lg p-4 text-sm text-yellow-900">
+                <h4 className="font-medium mb-2">Please check these {payrollWarnings.length} points, correct them and calculate again</h4>
+                <div className="overflow-y-auto max-h-60">
+                  {payrollWarnings.map((w, i) => (
+                    <p key={i} className="py-1 border-b border-yellow-100"><strong>{w.employee_id} {w.name}:</strong> {w.issue}</p>
+                  ))}
+                </div>
+              </div>
+            )}
 
 
             {/* Summary Cards */}
@@ -2070,7 +2104,7 @@ This is a computer-generated payslip and does not require a signature.
                             <td colSpan="10" className="px-4 py-8 text-center text-gray-500">
                               <i className="fas fa-search text-4xl mb-2"></i>
                               <p>No payroll data for {payrollMonth}.</p>
-                              <p className="text-sm">Try selecting a different month (e.g., December 2025).</p>
+                              <p className="text-sm">Select another month, or press Calculate Payroll.</p>
                             </td>
                           </tr>
                         )}
@@ -2088,7 +2122,7 @@ This is a computer-generated payslip and does not require a signature.
                     <i className="fas fa-cog mr-2 text-gray-600"></i>
                     Salary Configuration
                   </h3>
-                  <p className="text-sm text-gray-500">Set base salary for employees</p>
+                  <p className="text-sm text-gray-500">Monthly gross salary of each employee</p>
                 </div>
                 <div className="overflow-y-auto max-h-96">
                   {salaryConfigs.map((emp) => (
@@ -2123,29 +2157,21 @@ This is a computer-generated payslip and does not require a signature.
             {/* Payroll Info Box */}
             <div className="mt-6 bg-blue-50 border border-blue-200 rounded-lg p-4">
               <h4 className="font-medium text-blue-900 mb-2">
-                <i className="fas fa-info-circle mr-2"></i>Payroll & OT Calculation (Deeproots Method)
+                <i className="fas fa-info-circle mr-2"></i>How payroll is calculated
               </h4>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm text-blue-800">
-                <div>
-                  <p><strong>Shift-Based OT Calculation:</strong></p>
-                  <ul className="list-disc list-inside ml-2">
-                    <li>Each employee assigned specific shift (from Shift Master)</li>
-                    <li>Shift defines: Hours, Start/End time, OT threshold</li>
-                    <li>Hours worked = Punch Out - Punch In</li>
-                    <li>OT Hours = Hours worked - Shift OT threshold</li>
-                    <li>OT Rate: 1.5× hourly rate (2× for holidays)</li>
-                  </ul>
-                </div>
-                <div>
-                  <p><strong>Payroll Source:</strong></p>
-                  <ul className="list-disc list-inside ml-2">
-                    <li>Data from eHR ESalary table (existing payroll)</li>
-                    <li>Includes: Basic, HRA, Allowances, OT Pay</li>
-                    <li>Deductions: PF, ESI, Professional Tax, LOP</li>
-                    <li>Click "Sync Punch & OT" to update attendance from device</li>
-                    <li>Payroll calculated on 26-day month basis</li>
-                  </ul>
-                </div>
+                <ul className="list-disc list-inside ml-2">
+                  <li>Pay = monthly salary / 26 x paid days (days worked, paid holidays and approved leave)</li>
+                  <li>6.5 hours or more is a full day, 4 hours or more is a half day</li>
+                  <li>Paid holidays are for staff with PF and for Management</li>
+                  <li>A day without an out punch is not counted until HR corrects it in Attendance Regularisation</li>
+                </ul>
+                <ul className="list-disc list-inside ml-2">
+                  <li>Overtime = monthly salary / 208 per hour. 12 hour day shift 3.5 hours, 12 hour night shift 4 hours, Sunday or holiday 8 hours</li>
+                  <li>An entry in OT Entry replaces the automatic overtime of that day</li>
+                  <li>PF 12% of Basic & DA (50% of pay, limit 25,000). ESI 0.75% up to 21,000 salary</li>
+                  <li>Professional tax, canteen, room rent and other amounts come from the Salary tab of the employee</li>
+                </ul>
               </div>
             </div>
 
@@ -2174,7 +2200,7 @@ This is a computer-generated payslip and does not require a signature.
                     </div>
 
                     <div className="mb-4">
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Basic Salary (₹)</label>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">Monthly Gross Salary (₹)</label>
                       <input
                         type="number"
                         value={editSalaryModal.employee?.basic_salary || ''}
@@ -2185,7 +2211,7 @@ This is a computer-generated payslip and does not require a signature.
                         className="w-full px-3 py-2 border border-gray-300 rounded-md"
                         placeholder="e.g., 50000"
                         min="0"
-                        step="100"
+                        step="any"
                       />
                     </div>
 
@@ -2230,6 +2256,7 @@ This is a computer-generated payslip and does not require a signature.
                     <div>
                       <p><strong>Employee ID:</strong> {payslipModal.data.employee.employee_id}</p>
                       <p><strong>Name:</strong> {payslipModal.data.employee.name}</p>
+                      <p><strong>Monthly Salary:</strong> ₹{payslipModal.data.monthly_salary?.toLocaleString()}</p>
                     </div>
                     <div>
                       <p><strong>Department:</strong> {payslipModal.data.employee.department || 'N/A'}</p>
@@ -2243,7 +2270,10 @@ This is a computer-generated payslip and does not require a signature.
                     <div className="grid grid-cols-3 gap-4 text-sm">
                       <div><strong>Working Days:</strong> {payslipModal.data.attendance.working_days}</div>
                       <div><strong>Days Worked:</strong> {payslipModal.data.attendance.days_worked}</div>
+                      <div><strong>Paid Holidays:</strong> {payslipModal.data.attendance.holidays}</div>
                       <div><strong>Leave Days:</strong> {payslipModal.data.attendance.leave_days}</div>
+                      <div><strong>LOP Days:</strong> {payslipModal.data.attendance.lop_days}</div>
+                      <div><strong>OT Hours:</strong> {payslipModal.data.attendance.ot_hours}</div>
                     </div>
                   </div>
 
@@ -2252,20 +2282,18 @@ This is a computer-generated payslip and does not require a signature.
                     <div className="border rounded-lg p-3">
                       <h4 className="font-medium text-green-700 mb-2 border-b pb-1">Earnings</h4>
                       <div className="space-y-1 text-sm">
-                        <div className="flex justify-between"><span>Basic Salary</span><span>₹{payslipModal.data.earnings.basic_salary?.toLocaleString()}</span></div>
-                        <div className="flex justify-between"><span>HRA</span><span>₹{payslipModal.data.earnings.hra?.toLocaleString()}</span></div>
-                        <div className="flex justify-between"><span>Conveyance</span><span>₹{payslipModal.data.earnings.conveyance_allowance?.toLocaleString()}</span></div>
-                        <div className="flex justify-between"><span>Medical</span><span>₹{payslipModal.data.earnings.medical_allowance?.toLocaleString()}</span></div>
-                        <div className="flex justify-between"><span>Overtime</span><span>₹{payslipModal.data.earnings.overtime_pay?.toLocaleString()}</span></div>
+                        {payslipModal.data.earnings.lines.map((x) => (
+                          <div key={x.label} className="flex justify-between"><span>{x.label}</span><span>₹{x.amount.toLocaleString()}</span></div>
+                        ))}
                         <div className="flex justify-between font-bold border-t pt-1 mt-1"><span>Total Earnings</span><span className="text-green-600">₹{payslipModal.data.earnings.total_earnings?.toLocaleString()}</span></div>
                       </div>
                     </div>
                     <div className="border rounded-lg p-3">
                       <h4 className="font-medium text-red-700 mb-2 border-b pb-1">Deductions</h4>
                       <div className="space-y-1 text-sm">
-                        <div className="flex justify-between"><span>Provident Fund</span><span>₹{payslipModal.data.deductions.provident_fund?.toLocaleString()}</span></div>
-                        <div className="flex justify-between"><span>Professional Tax</span><span>₹{payslipModal.data.deductions.professional_tax?.toLocaleString()}</span></div>
-                        <div className="flex justify-between"><span>LOP Deduction</span><span>₹{payslipModal.data.deductions.lop_deduction?.toLocaleString()}</span></div>
+                        {payslipModal.data.deductions.lines.map((x) => (
+                          <div key={x.label} className="flex justify-between"><span>{x.label}</span><span>₹{x.amount.toLocaleString()}</span></div>
+                        ))}
                         <div className="flex justify-between font-bold border-t pt-1 mt-1"><span>Total Deductions</span><span className="text-red-600">₹{payslipModal.data.deductions.total_deductions?.toLocaleString()}</span></div>
                       </div>
                     </div>
@@ -2538,7 +2566,7 @@ This is a computer-generated payslip and does not require a signature.
               <div className="bg-white rounded-lg shadow-md p-6">
                 <h3 className="text-lg font-medium text-gray-900 mb-4">Leave Policy</h3>
                 <div className="space-y-1 text-sm">
-                  <div className="flex items-center"><span className="w-3 h-3 bg-purple-500 rounded-full mr-2"></span>EL - Earned Leave (12/year)</div>
+                  <div className="flex items-center"><span className="w-3 h-3 bg-purple-500 rounded-full mr-2"></span>EL - Earned Leave (days set per employee)</div>
                   <div className="flex items-center"><span className="w-3 h-3 bg-orange-500 rounded-full mr-2"></span>LOP - Loss of Pay</div>
                   <div className="text-xs text-gray-500 mt-2 pt-2 border-t">
                     <p>• Max 1 EL per month</p>
@@ -2654,6 +2682,8 @@ This is a computer-generated payslip and does not require a signature.
                 )}
               </div>
             </div>
+
+            <EmployeeRequests />
 
             {/* Reject Modal */}
             {rejectModal.show && (
@@ -3081,90 +3111,7 @@ This is a computer-generated payslip and does not require a signature.
           </div>
         )}
 
-        {activeTab === 'designations' && (
-          <div>
-            <div className="mb-6">
-              <h2 className="text-2xl font-bold text-gray-900 mb-2">Designation Management</h2>
-              <p className="text-gray-600">Manage job roles and organizational structure</p>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-              {/* Add New Designation */}
-              <div className="bg-white rounded-lg shadow-md">
-                <div className="px-6 py-4 border-b border-gray-200">
-                  <h3 className="text-lg font-medium text-gray-900">Add New Designation</h3>
-                </div>
-                <div className="p-6">
-                  <form className="space-y-4">
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700">Designation Title</label>
-                      <input type="text" className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" placeholder="e.g., Senior Software Engineer" />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700">Department</label>
-                      <select className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500">
-                        <option>Engineering</option>
-                        <option>HR</option>
-                        <option>Admin</option>
-                        <option>Finance</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700">Salary Range</label>
-                      <div className="grid grid-cols-2 gap-2">
-                        <input type="number" placeholder="Min" className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" />
-                        <input type="number" placeholder="Max" className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500" />
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700">Job Description</label>
-                      <textarea rows="3" className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500"></textarea>
-                    </div>
-                    <button
-                      type="submit"
-                      className="w-full text-white py-2 px-4 rounded-md transition-colors"
-                      style={{ backgroundColor: '#4169E1' }}
-                    >
-                      Create Designation
-                    </button>
-                  </form>
-                </div>
-              </div>
-
-              {/* Existing Designations */}
-              <div className="bg-white rounded-lg shadow-md">
-                <div className="px-6 py-4 border-b border-gray-200">
-                  <h3 className="text-lg font-medium text-gray-900">Current Designations</h3>
-                </div>
-                <div className="p-6">
-                  <div className="space-y-4 max-h-96 overflow-y-auto">
-                    {[
-                      { title: 'Software Engineer', dept: 'Engineering', employees: 8, salaryRange: '₹40k - ₹80k' },
-                      { title: 'Senior Software Engineer', dept: 'Engineering', employees: 5, salaryRange: '₹80k - ₹1.2L' },
-                      { title: 'HR Manager', dept: 'HR', employees: 1, salaryRange: '₹60k - ₹90k' },
-                      { title: 'Admin Officer', dept: 'Admin', employees: 3, salaryRange: '₹30k - ₹50k' },
-                      { title: 'Finance Executive', dept: 'Finance', employees: 2, salaryRange: '₹45k - ₹70k' }
-                    ].map((designation, index) => (
-                      <div key={index} className="border rounded-lg p-4 hover:bg-gray-50">
-                        <div className="flex justify-between items-start">
-                          <div>
-                            <h4 className="font-medium text-gray-900">{designation.title}</h4>
-                            <p className="text-sm text-gray-600">{designation.dept} • {designation.employees} employees</p>
-                            <p className="text-sm text-green-600">{designation.salaryRange}</p>
-                          </div>
-                          <div className="flex space-x-2">
-                            <button className="text-blue-600 hover:text-blue-800 text-sm">Edit</button>
-                            <button className="text-red-600 hover:text-red-800 text-sm">Delete</button>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
+        {activeTab === 'designations' && <Designations />}
 
         {/* Reports Tab */}
         {activeTab === 'reports' && (

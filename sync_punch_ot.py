@@ -14,6 +14,9 @@ Process:
 """
 
 import pyodbc
+import sys
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(errors="replace")  # never fail on a symbol the console cannot show
 from datetime import datetime, timedelta, date
 from engine.Db_connection import get_db_connection, get_ehr_db_connection, get_checkinout_db_connection, get_punch_table_name
 from engine.logger_engine import logger
@@ -130,6 +133,7 @@ def sync_punch_for_date(target_date=None):
                 continue
             
             shift_hours = float(shift_data['nHrs']) if shift_data['nHrs'] else 8.0
+            shift_hours = int(shift_hours) + round(shift_hours - int(shift_hours), 2) * 100 / 60  # 8.3 means 8h 30m
             ot_threshold_mins = int(shift_data['nOTAft']) if shift_data['nOTAft'] else 0
             shift_name = shift_data['vShift'] or 'Unknown'
             
@@ -138,10 +142,11 @@ def sync_punch_for_date(target_date=None):
             punch_out = None
             
             for punch in emp_punches:
-                if punch['direction'] == 0:  # IN
+                way = str(punch['direction']).strip().lower()
+                if way in ('0', 'in'):  # IN
                     if punch_in is None:
                         punch_in = punch['punch_datetime']
-                elif punch['direction'] == 1:  # OUT
+                elif way in ('1', 'out'):  # OUT
                     punch_out = punch['punch_datetime']  # Keep updating to get last OUT
             
             if not punch_in:
@@ -152,7 +157,7 @@ def sync_punch_for_date(target_date=None):
             # Calculate hours worked
             if punch_out:
                 time_diff = punch_out - punch_in
-                hours_worked = round(time_diff.total_seconds() / 3600, 2)
+                hours_worked = max(0, round(time_diff.total_seconds() / 3600, 2))
             else:
                 # No punch out - partial attendance
                 hours_worked = 0
@@ -162,7 +167,7 @@ def sync_punch_for_date(target_date=None):
             # OT kicks in when hours worked > shift hours + (ot_threshold_mins / 60)
             ot_threshold_hours = ot_threshold_mins / 60.0 if ot_threshold_mins > 0 else shift_hours
             
-            if hours_worked > ot_threshold_hours:
+            if hours_worked > shift_hours:
                 ot_hours = round(hours_worked - shift_hours, 2)
             else:
                 ot_hours = 0
@@ -175,7 +180,7 @@ def sync_punch_for_date(target_date=None):
             elif hours_worked > 0:
                 status = 'Present'  # Incomplete but present
             else:
-                status = 'Absent'
+                status = 'Present'  # Punched in, no punch out yet
             
             # Format times for storage
             punch_in_time = punch_in.strftime('%H:%M:%S')
@@ -183,11 +188,14 @@ def sync_punch_for_date(target_date=None):
             
             # Check if record exists
             local_cursor.execute("""
-                SELECT id FROM attendance 
+                SELECT id, notes FROM attendance 
                 WHERE employee_id = ? AND date = ?
             """, (emp_id, target_date))
             
             existing = local_cursor.fetchone()
+            
+            if existing and not str(existing['notes'] or '').startswith('Synced from device'):
+                continue  # Keep what HR corrected by hand
             
             notes = f"Synced from device | Shift: {shift_name} | OT: {ot_hours}h"
             

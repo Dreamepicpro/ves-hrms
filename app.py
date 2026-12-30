@@ -26,12 +26,13 @@ from datetime import datetime, timedelta
 from functools import wraps
 import bcrypt
 from flask import Flask, request, jsonify, send_from_directory
-from flask_jwt_extended import JWTManager, jwt_required, create_access_token, create_refresh_token, get_jwt_identity, get_jwt
+from flask_jwt_extended import JWTManager, verify_jwt_in_request, jwt_required, create_access_token, create_refresh_token, get_jwt_identity, get_jwt
 from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from werkzeug.utils import secure_filename
 from engine.Db_connection import get_db_connection, get_ehr_db_connection
+import payroll_engine
 from engine.Email_config import *
 from engine.auth.decorators import role_required
 from engine.auth.audit import *
@@ -68,7 +69,7 @@ CORS(app, origins='*', supports_credentials=True,
 limiter = Limiter(
     key_func=get_remote_address,
     app=app,
-    default_limits=["1000 per day", "500 per hour"]  # Increased for development
+    default_limits=["40000 per day", "6000 per hour"]  # Increased for development
 )
 
 # ============================================================
@@ -95,6 +96,17 @@ blacklisted_tokens = set()
 # ============================================================
 # STARTUP INITIALIZATION
 # ============================================================
+
+def _check_holiday_date(value, day_name):
+    """Excel can swap day and month (05/01 for 1 May). The Day column shows which one is right."""
+    day = str(day_name or '').strip().lower()[:3]
+    if day not in ('mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun') or value.strftime('%a').lower() == day:
+        return value
+    if value.day <= 12:
+        swapped = value.replace(day=value.month, month=value.day)
+        if swapped.strftime('%a').lower() == day:
+            return swapped
+    raise ValueError(f"{value.strftime('%d/%m/%Y')} is not a {str(day_name).strip()}")
 
 def sync_holidays_on_startup():
     """Auto-sync holidays from Calendar.xlsx on backend startup"""
@@ -145,6 +157,7 @@ def sync_holidays_on_startup():
                 else:
                     # Handle datetime objects (Excel may convert dates)
                     holiday_date = pd.to_datetime(date_val).date()
+                holiday_date = _check_holiday_date(holiday_date, row['Day'])
                 
                 holiday_name = str(row['Description of Holiday']).strip()
                 day_of_week = str(row['Day']).strip() if pd.notna(row['Day']) else ''
@@ -245,8 +258,111 @@ sync_holidays_on_startup()  # Auto-sync holidays from Excel
 ensure_regularisation_tables()  # Ensure attendance regularisation + OT tables exist
 
 
+@jwt.token_in_blocklist_loader
+def _is_signed_out(_header, payload):
+    """Logout and 'log out the other device' really end the session."""
+    return payload.get('jti') in blacklisted_tokens or payload.get('session_id') in blacklisted_tokens
+
+
+@jwt.revoked_token_loader
+def _signed_out_response(_header, _payload):
+    return jsonify({'error': 'Session has ended. Please sign in again.', 'revoked': True}), 401
+
+
+HR_ROLES = ('HR', 'Admin', 'MD')
+HR_ONLY_PATHS = ('/api/hr/', '/api/admin/', '/api/salary-reports', '/api/statutory-reports')
+CHECKED_WRITES = ('/api/hr/attendance', '/api/hr/ot-entry', '/api/hr/punch-sync', '/api/hr/meal-entries',
+                  '/api/hr/shift-allocations', '/api/leaves')
+
+
+def _bad_date(value):
+    try:
+        return not 2000 <= datetime.strptime(str(value)[:10], '%Y-%m-%d').year <= 2100
+    except ValueError:
+        return True
+
+
+def _bad_time(value):
+    return not re.fullmatch(r'([01]?\d|2[0-3]):[0-5]\d(:[0-5]\d)?', str(value))
+
+
+@app.before_request
+def guard_request():
+    """One place for the checks every screen needs: who may call it, and sane input."""
+    path = request.path
+    if request.method == 'OPTIONS' or not path.startswith('/api/'):
+        return None
+    if path.startswith(HR_ONLY_PATHS) and not path.startswith('/api/hr/payroll/payslip/'):
+        verify_jwt_in_request()
+        if get_jwt().get('role') not in HR_ROLES:
+            return jsonify({'error': 'Only HR can open this'}), 403
+    bad = lambda msg: (jsonify({'error': msg}), 400)
+    for key in ('page', 'per_page'):
+        if request.args.get(key) and not re.fullmatch(r'[1-9]\d{0,5}', request.args[key]):
+            return bad('The page number is not valid')
+    first, last = request.args.get('date_from'), request.args.get('date_to')
+    if (first and _bad_date(first)) or (last and _bad_date(last)):
+        return bad('Please enter a valid date')
+    if first and last and last < first:
+        return bad('To Date cannot be before From Date')
+    if request.method not in ('POST', 'PUT') or not request.is_json or not request.get_data():
+        return None
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return bad('The request could not be read')
+    if re.fullmatch(r'/api/hr/employees(/[^/]+)?', path):
+        try:
+            if body.get('gross_salary') not in (None, '') and not 0 <= float(str(body['gross_salary']).replace(',', '')) < 1e8:
+                return bad('Gross salary must be 0 or more')
+        except ValueError:
+            return bad('Gross salary must be a number')
+        if request.method == 'POST':
+            try:
+                born = str(body.get('date_of_birth') or '')[:10]
+                if born and not '1930-01-01' <= datetime.strptime(born, '%Y-%m-%d').strftime('%Y-%m-%d') <= datetime.now().strftime('%Y-%m-%d'):
+                    return bad('Please enter a valid date of birth')
+            except ValueError:
+                return bad('Please enter a valid date of birth')
+            if body.get('mobile') and len(re.sub(r'\D', '', str(body['mobile']))) < 10:
+                return bad('Mobile number must have 10 digits')
+    if not path.startswith(CHECKED_WRITES):
+        return None
+    for key in ('date', 'start_date', 'end_date'):
+        if body.get(key) and _bad_date(body[key]):
+            return bad('Please enter a valid date')
+    for key in ('clock_in', 'clock_out', 'corrected_clock_in', 'corrected_clock_out'):
+        if body.get(key) and _bad_time(body[key]):
+            return bad('Please enter a valid time')
+    if path.startswith(('/api/hr/attendance', '/api/hr/ot-entry', '/api/hr/punch-sync')):
+        if body.get('date') and str(body['date'])[:10] > datetime.now().strftime('%Y-%m-%d'):
+            return bad('The date cannot be in the future')
+        entries = body.get('entries') or []
+        ids = {str(e.get('employee_id') or '').strip() for e in entries} if entries else {str(body.get('employee_id') or '').strip()}
+        for e in entries:
+            for key in ('ot_hours', 'holiday_ot_hours'):
+                try:
+                    if not 0 <= float(e.get(key) or 0) <= 24:
+                        return bad('Overtime must be between 0 and 24 hours')
+                except (TypeError, ValueError):
+                    return bad('Overtime must be a number')
+        ids.discard('')
+        conn = get_db_connection() if ids else None
+        if conn:
+            cur = conn.cursor()
+            missing = []
+            for i in sorted(ids):
+                cur.execute("SELECT 1 AS found FROM users WHERE employee_id = ?", (i,))
+                if not cur.fetchone():
+                    missing.append(i)
+            conn.close()
+            if missing:
+                return jsonify({'error': 'Employee not found: ' + ', '.join(missing[:5])}), 404
+    return None
+
+
 # Authentication Routes
 @app.route('/api/login', methods=['POST', 'OPTIONS'])
+@limiter.limit("20 per minute", methods=['POST'])
 def login():
     """Authenticate user and return JWT token"""
     # Handle OPTIONS request for CORS preflight BEFORE rate limiting
@@ -430,6 +546,11 @@ def employee_login():
             audit_log('EMPLOYEE_LOGIN_FAILED', employee_id, {'reason': 'Employee not found'})
             return jsonify({'error': 'Employee ID not found. Please check your ID.'}), 401
         
+        if user['role'] != 'Employee':
+            conn.close()
+            audit_log('EMPLOYEE_LOGIN_FAILED', employee_id, {'reason': 'HR account needs password'})
+            return jsonify({'error': 'Please use the HR Portal tab and your password.'}), 403
+        
         # Check account status
         account_status = user['account_status'] if 'account_status' in user.keys() else 'Active'
         if not user['is_active'] or account_status == 'Inactive':
@@ -547,7 +668,8 @@ def refresh_token():
                 'role': user['role'],
                 'name': user['full_name'],
                 'email': user['email'],
-                'employee_id': user['employee_id']
+                'employee_id': user['employee_id'],
+                'session_id': current_jwt.get('session_id')
             }
         )
         
@@ -623,7 +745,7 @@ def forgot_password():
         reset_token = secrets.token_urlsafe(32)
         
         # Set token expiry to 1 hour from now
-        expiry_time = datetime.datetime.now() + datetime.timedelta(hours=1)
+        expiry_time = datetime.now() + timedelta(hours=1)
         
         # Store reset token in database
         cursor.execute(
@@ -690,8 +812,8 @@ def reset_password():
         
         # Check if token has expired
         if user['reset_token_expiry']:
-            expiry_time = datetime.datetime.fromisoformat(user['reset_token_expiry'])
-            if datetime.datetime.now() > expiry_time:
+            expiry_time = datetime.fromisoformat(user['reset_token_expiry'])
+            if datetime.now() > expiry_time:
                 # Clear expired token
                 cursor.execute(
                     "UPDATE users SET password_reset_token = NULL, reset_token_expiry = NULL WHERE id = ?",
@@ -870,6 +992,147 @@ def resend_credentials():
 
 
 # Personal Employee Routes
+# ---- Live attendance: device punches, with HR corrections on top ----
+def _fetch_live_punches(date_from, date_to, employee_id=None):
+    """Read punches (read only) from every monthly device table in the range.
+    Each row gets a WorkDay: a night shift that ends the next morning stays
+    on the day it started."""
+    first_day, last_day = date_from, date_to
+    date_from = (datetime.strptime(date_from, '%Y-%m-%d') - timedelta(days=1)).strftime('%Y-%m-%d')
+    date_to = (datetime.strptime(date_to, '%Y-%m-%d') + timedelta(days=1)).strftime('%Y-%m-%d')
+    from engine.Db_connection import get_punch_table_name, get_checkinout_db_connection
+    conn = get_checkinout_db_connection()
+    if not conn:
+        raise RuntimeError('Could not connect to punch records database')
+    rows = []
+    try:
+        cur = conn.cursor()
+        start = datetime.strptime(date_from, '%Y-%m-%d')
+        end = min(datetime.strptime(date_to, '%Y-%m-%d'), datetime.now())
+        y, m = start.year, start.month
+        while (y, m) <= (end.year, end.month):
+            table = get_punch_table_name(y, m)
+            cur.execute("SELECT 1 FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = ?", (table,))
+            if cur.fetchone():
+                q = f"SELECT UserId, LogDate, Direction FROM [{table}] WHERE CAST(LogDate AS DATE) >= ? AND CAST(LogDate AS DATE) <= ?"
+                params = [date_from, date_to]
+                if employee_id:
+                    q += " AND UserId = ?"
+                    params.append(employee_id)
+                cur.execute(q + " ORDER BY UserId, LogDate", params)
+                rows.extend(cur.fetchall())
+            y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    finally:
+        conn.close()
+
+    rows = [{'UserId': str(r['UserId']).strip(), 'LogDate': r['LogDate'],
+             'Direction': str(r['Direction']).strip().lower()} for r in rows]
+    rows.sort(key=lambda r: (r['UserId'], r['LogDate']))
+    prev = None
+    for r in rows:
+        r['WorkDay'] = r['LogDate'].strftime('%Y-%m-%d')
+        if prev and prev['UserId'] == r['UserId'] and prev['WorkDay'] < r['WorkDay']:
+            gap = (r['LogDate'] - prev['LogDate']).total_seconds() / 3600
+            leaving = r['Direction'] in ('out', '1')
+            was_in = prev['Direction'] in ('in', '0')
+            # still the same shift: leaving after midnight, or back from a short break
+            if (leaving and was_in and gap <= 16) or gap <= 3 or (leaving and begin.hour >= 12 and (r['LogDate'] - begin).total_seconds() <= 57600):
+                r['WorkDay'] = prev['WorkDay']
+        if r['LogDate'].hour < 4 and r['WorkDay'] == r['LogDate'].strftime('%Y-%m-%d') and r['Direction'] in ('in', '0'):
+            before = (r['LogDate'] - timedelta(days=1)).strftime('%Y-%m-%d')
+            if not prev or prev['UserId'] != r['UserId'] or prev['WorkDay'] < before:
+                r['WorkDay'] = before
+        if not prev or prev['UserId'] != r['UserId'] or prev['WorkDay'] != r['WorkDay']:
+            begin = r['LogDate']
+        prev = r
+    return [r for r in rows if first_day <= r['WorkDay'] <= last_day]
+
+
+def _fetch_attendance_corrections(date_from, date_to, employee_id=None):
+    """Rows HR (or a web check-in) saved in our own attendance table."""
+    conn = get_db_connection()
+    if not conn:
+        return {}
+    cur = conn.cursor()
+    q = "SELECT employee_id, date, clock_in, clock_out, status, hours_worked FROM attendance WHERE date >= ? AND date <= ? AND ISNULL(notes, '') NOT LIKE 'Synced from device%'"
+    params = [date_from, date_to]
+    if employee_id:
+        q += " AND employee_id = ?"
+        params.append(employee_id)
+    cur.execute(q, params)
+    out = {}
+    for r in cur.fetchall():
+        out[(str(r['employee_id']).strip(), str(r['date'])[:10])] = {
+            'clock_in': str(r['clock_in'])[:8] if r['clock_in'] else None,
+            'clock_out': str(r['clock_out'])[:8] if r['clock_out'] else None,
+            'status': r['status'] or 'Present',
+            'hours_worked': float(r['hours_worked'] or 0),
+        }
+    conn.close()
+    return out
+
+
+def shift_length_hours(n_hrs):
+    """The shift table stores 8 hours 30 minutes as 8.3"""
+    n = round(float(n_hrs or 8), 2)
+    return int(n) + (n - int(n)) * 100 / 60
+
+
+def is_late_in(first_in, shift_from):
+    """Late = 15 minutes to 4 hours after the shift start. Further away than
+    that means the person worked another shift that day."""
+    start = datetime.strptime(str(shift_from or '08:00')[:5], '%H:%M')
+    mins = (first_in.hour * 60 + first_in.minute - start.hour * 60 - start.minute) % 1440
+    return 15 < mins <= 240
+
+
+def get_live_attendance_days(date_from, date_to, employee_id=None):
+    """{(employee_id, 'YYYY-MM-DD'): {clock_in, clock_out, status, hours_worked}}"""
+    from engine.Db_connection import get_ehr_db_connection
+    shift_start = {}
+    try:
+        ec = get_ehr_db_connection()
+        if ec:
+            cur = ec.cursor()
+            cur.execute("SELECT e.vEmpNo, s.vFrm FROM Eview e JOIN Shift s ON e.nSid = s.nShift_id")
+            for r in cur.fetchall():
+                shift_start[str(r['vEmpNo']).strip()] = str(r['vFrm'] or '08:00')[:5]
+            ec.close()
+    except Exception as e:
+        logger.warning(f"Could not load shift start times: {e}")
+
+    grouped = {}
+    for p in _fetch_live_punches(date_from, date_to, employee_id):
+        grouped.setdefault((p['UserId'], p['WorkDay']), []).append((p['LogDate'], p['Direction']))
+
+    days = {}
+    for (emp, day), punches in grouped.items():
+        punches.sort()
+        ins = [t for t, d in punches if d in ('in', '0')]
+        outs = [t for t, d in punches if d in ('out', '1')]
+        first_in = ins[0] if ins else None
+        last_out = outs[-1] if outs else None
+        if first_in is None:
+            first_in = punches[0][0]
+            if last_out is None and len(punches) >= 2:
+                last_out = punches[-1][0]
+        hours = round(max(0, (last_out - first_in).total_seconds() / 3600), 2) if last_out else 0
+        status = 'Present'
+        try:
+            if is_late_in(first_in, shift_start.get(emp)):
+                status = 'Late'
+        except ValueError:
+            pass
+        days[(emp, day)] = {
+            'clock_in': first_in.strftime('%H:%M:%S'),
+            'clock_out': last_out.strftime('%H:%M:%S') if last_out else None,
+            'status': status,
+            'hours_worked': hours,
+        }
+    days.update(_fetch_attendance_corrections(date_from, date_to, employee_id))
+    return days
+
+
 @app.route('/api/attendance/personal', methods=['GET'])
 @jwt_required()
 def get_personal_attendance():
@@ -893,18 +1156,11 @@ def get_personal_attendance():
         
         employee_id = user['employee_id']
         
-        cursor.execute("""
-            SELECT date, clock_in, clock_out, status, hours_worked, notes
-            FROM attendance 
-            WHERE employee_id = ? AND date >= date('now', '-' || ? || ' days')
-            ORDER BY date DESC
-        """, (employee_id, days))
-        
-        records = cursor.fetchall()
         conn.close()
-        
-        # Convert sqlite3.Row objects to dictionaries
-        records = [dict(record) for record in records]
+        start = (datetime.now() - timedelta(days=days)).strftime('%Y-%m-%d')
+        today = datetime.now().strftime('%Y-%m-%d')
+        live = get_live_attendance_days(start, today, employee_id)
+        records = [dict(v, date=k[1], notes=None) for k, v in sorted(live.items(), key=lambda x: x[0][1], reverse=True)]
         
         return jsonify({'attendance': records}), 200
         
@@ -1036,7 +1292,7 @@ def check_in():
                     token_id = f"MTK-{today.replace('-', '')}-{employee_id}"
                     cursor.execute("""
                         INSERT INTO meal_tokens (employee_id, token_date, shift, meal_type, status, generated_at)
-                        VALUES (?, ?, ?, ?, 'Issued', datetime('now'))
+                        VALUES (?, ?, ?, ?, 'Issued', GETDATE())
                     """, (employee_id, today, shift, meal_type))
                     conn.commit()
                     meal_token_generated = True
@@ -1139,7 +1395,7 @@ def check_out():
             }), 409
         
         # Calculate hours worked
-        check_in_time = datetime.strptime(f"{today} {existing['clock_in']}", '%Y-%m-%d %H:%M:%S')
+        check_in_time = datetime.strptime(f"{today} {str(existing['clock_in'])[:8]}", '%Y-%m-%d %H:%M:%S')
         hours_worked = round((now - check_in_time).total_seconds() / 3600, 2)
         
         # Determine if early leave based on shift end time
@@ -1227,6 +1483,13 @@ def get_today_attendance():
                 'hours_worked': record['hours_worked'],
                 'notes': record['notes']
             }), 200
+        live = None
+        try:
+            live = get_live_attendance_days(today, today, employee_id).get((str(employee_id), today))
+        except Exception as e:
+            logger.warning(f"Could not read today's punches: {e}")
+        if live:
+            return jsonify(dict(live, has_record=True, date=today, notes=None)), 200
         else:
             return jsonify({
                 'has_record': False,
@@ -1245,7 +1508,7 @@ def get_today_attendance():
 def get_attendance_summary():
     """Get attendance summary with statistics for pie chart"""
     try:
-        from engine.Db_connection import get_punch_table_name, get_checkinout_db_connection
+        from engine.Db_connection import get_ehr_db_connection
         
         username = get_jwt_identity()
         month = request.args.get('month', datetime.now().month, type=int)
@@ -1268,71 +1531,71 @@ def get_attendance_summary():
         employee_id = user['employee_id']
         conn.close()
         
-        # Query etimetracklite1 for punch records
-        punch_conn = get_checkinout_db_connection()
-        if not punch_conn:
-            # Return empty summary if punch DB not available
-            import calendar
-            working_days = sum(1 for day in calendar.Calendar().itermonthdays2(year, month) 
-                             if day[0] != 0 and day[1] < 5)
-            return jsonify({
-                'month': month,
-                'year': year,
-                'working_days': working_days,
-                'summary': {'present': 0, 'absent': 0, 'half_day': 0, 'leave': 0, 'overtime': 0},
-                'total_hours': 0,
-                'late_days': 0,
-                'early_leaves': 0,
-                'attendance_rate': 0
-            }), 200
-        
-        punch_cursor = punch_conn.cursor()
-        table_name = get_punch_table_name(year, month)
-        
-        # Check if table exists
-        punch_cursor.execute(f"""
-            SELECT 1 FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = '{table_name}'
-        """)
-        
-        present_days = 0
-        total_hours = 0
-        
-        if punch_cursor.fetchone():
-            # Count distinct days with punches for this employee
-            punch_cursor.execute(f"""
-                SELECT COUNT(DISTINCT CAST(LogDate AS DATE)) as present_days
-                FROM [{table_name}]
-                WHERE UserId = ?
-            """, (employee_id,))
-            result = punch_cursor.fetchone()
-            present_days = result['present_days'] or 0
-        
-        punch_conn.close()
-        
-        # Calculate working days in month (excluding weekends)
         import calendar
-        working_days = sum(1 for day in calendar.Calendar().itermonthdays2(year, month) 
-                         if day[0] != 0 and day[1] < 5)  # Mon-Fri
-        
-        absent_days = max(0, working_days - present_days)
-        
+        first = f'{year}-{month:02d}-01'
+        last = f'{year}-{month:02d}-{calendar.monthrange(year, month)[1]:02d}'
+        live = {k[1]: v for k, v in get_live_attendance_days(first, last, employee_id).items()}
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT hire_date, employee_category FROM users WHERE username = ?", (username,))
+        me = cursor.fetchone()
+        joined = str(me['hire_date'])[:10] if me['hire_date'] else ''
+        cursor.execute("SELECT holiday_date FROM holidays WHERE holiday_date >= ? AND holiday_date <= ?", (first, last))
+        holidays = {str(r['holiday_date'])[:10] for r in cursor.fetchall()}
+        cursor.execute("SELECT start_date, end_date, is_half_day FROM leave_applications WHERE employee_id = ? AND status = 'Approved' AND start_date <= ? AND end_date >= ?", (employee_id, last, first))
+        on_leave = {}
+        for r in cursor.fetchall():
+            d, end = datetime.strptime(str(r['start_date'])[:10], '%Y-%m-%d'), str(r['end_date'])[:10]
+            while d.strftime('%Y-%m-%d') <= end:
+                on_leave[d.strftime('%Y-%m-%d')] = 0.5 if r['is_half_day'] else 1
+                d += timedelta(days=1)
+        conn.close()
+        shift_len = 8.5
+        try:
+            ec = get_ehr_db_connection()
+            cur = ec.cursor()
+            cur.execute("SELECT s.nHrs, s.vTo FROM Eview e JOIN Shift s ON e.nSid = s.nShift_id WHERE e.vEmpNo = ?", (str(employee_id),))
+            sh = cur.fetchone()
+            ec.close()
+            if sh and sh['nHrs']:
+                shift_len = shift_length_hours(sh['nHrs'])
+        except Exception as e:
+            logger.warning(f"Could not load shift length: {e}")
+        days, absent, leave, working_days = [], 0, 0, 0
+        today = datetime.now().strftime('%Y-%m-%d')
+        d = datetime.strptime(first, '%Y-%m-%d')
+        while d.strftime('%Y-%m-%d') <= min(last, today):
+            ds = d.strftime('%Y-%m-%d')
+            rec = live.get(ds)
+            workday = d.weekday() != 6 and ds not in holidays and ds >= joined
+            working_days += workday
+            if rec:
+                hrs = float(rec['hours_worked'] or 0)
+                ot = round(hrs - shift_len, 2) if hrs > shift_len and me['employee_category'] != 'Management' else 0
+                days.append({'date': ds, 'check_in': rec['clock_in'], 'check_out': rec['clock_out'], 'status': rec['status'], 'hours': hrs, 'ot_hours': ot})
+                leave += rec['status'] == 'Leave'
+                absent += rec['status'] == 'Absent'
+            elif workday and ds in on_leave:
+                leave += on_leave[ds]
+                absent += 1 - on_leave[ds]
+                days.append({'date': ds, 'check_in': None, 'check_out': None, 'status': 'Leave', 'hours': 0, 'ot_hours': 0})
+            elif workday and ds < today:
+                absent += 1
+                days.append({'date': ds, 'check_in': None, 'check_out': None, 'status': 'Absent', 'hours': 0, 'ot_hours': 0})
+            d += timedelta(days=1)
+        came = [x for x in days if x['status'] not in ('Absent', 'Leave')]
+        half = sum(1 for x in came if x['status'] == 'Half-Day')
         return jsonify({
-            'month': month,
-            'year': year,
-            'working_days': working_days,
-            'summary': {
-                'present': present_days,
-                'absent': absent_days,
-                'half_day': 0,
-                'leave': 0,
-                'overtime': 0
-            },
-            'total_hours': present_days * 8,  # Estimate 8 hours per present day
-            'late_days': 0,
-            'early_leaves': 0,
-            'attendance_rate': round((present_days / working_days * 100) if working_days > 0 else 0, 1)
+            'month': month, 'year': year, 'working_days': working_days,
+            'summary': {'present': len(came), 'absent': absent, 'half_day': half, 'leave': leave,
+                        'overtime': round(sum(x['ot_hours'] for x in came), 2)},
+            'total_hours': round(sum(x['hours'] for x in came), 1),
+            'late_days': sum(1 for x in came if x['status'] == 'Late'),
+            'early_leaves': sum(1 for x in came if x['check_out'] and x['date'] != today and 0 < x['hours'] < shift_len - 0.5),
+            'attendance_rate': round(100 * len(came) / (len(came) + absent + leave), 1) if came else 0,
+            'days': days
         }), 200
-        
+
     except Exception as e:
         logger.error(f"Attendance summary error: {e}")
         return jsonify({'error': 'Failed to fetch attendance summary'}), 500
@@ -1573,6 +1836,15 @@ def submit_leave_request():
                     'requested': days_requested
                 }), 400
         
+        cursor.execute("""
+            SELECT is_half_day, half_day_session FROM leave_applications
+            WHERE employee_id = ? AND status IN ('Pending', 'Approved') AND start_date <= ? AND end_date >= ?
+        """, (employee_id, data['end_date'], data['start_date']))
+        for other in cursor.fetchall():
+            if not (is_half_day and other['is_half_day'] and other['half_day_session'] != half_day_session):
+                conn.close()
+                return jsonify({'error': 'You already have a leave request for these dates'}), 400
+        
         # Insert leave application
         cursor.execute("""
             INSERT INTO leave_applications 
@@ -1653,7 +1925,7 @@ def get_leave_requests():
                    reason, status, reviewed_by, reviewed_on, 
                    reviewer_comments, applied_on
             FROM leave_applications 
-            WHERE employee_id = ? AND YEAR(start_date) = ?
+            WHERE employee_id = ? AND YEAR(start_date) >= ?
         """
         params = [employee_id, year]
         
@@ -2279,6 +2551,7 @@ def sync_holidays_from_excel():
                 else:
                     # Handle datetime objects (Excel may convert dates)
                     holiday_date = pd.to_datetime(date_val).date()
+                holiday_date = _check_holiday_date(holiday_date, row['Day'])
                 
                 holiday_name = str(row['Description of Holiday']).strip()
                 day_of_week = str(row['Day']).strip() if pd.notna(row['Day']) else ''
@@ -2482,6 +2755,13 @@ def _apply_other_org_values(data):
     return data
 
 
+def _default_branch(cursor):
+    """The form does not ask for a branch, and the payroll view needs a real one"""
+    cursor.execute("SELECT TOP 1 nBranch_id FROM Branch WHERE Live = 1 ORDER BY nBranch_id")
+    row = cursor.fetchone()
+    return row[0] if row else None
+
+
 def _resolve_org_names(data):
     """Map the eHR master IDs sent by the Employee form to names (users table
     stores names; EmployeeCompany stores IDs). Accepts IDs or names."""
@@ -2655,6 +2935,10 @@ def create_employee():
         format_err = _validate_employee_formats(data)
         if format_err:
             return jsonify({'error': format_err}), 400
+        # The payroll master cannot store an employee without a division
+        if not data.get('division'):
+            return jsonify({'error': 'Please fill the mandatory fields: Division',
+                            'missing_fields': ['Division']}), 400
 
         employee_id = str(data.get('employee_id')).strip()
         full_name = data.get('full_name')
@@ -2792,20 +3076,32 @@ def create_employee():
         # ============================================================
         # INSERT INTO eHR EMPLOYEE TABLE (for payroll/attendance compatibility)
         # ============================================================
+        payroll_warning = ''
         try:
             ehr_conn = get_ehr_db_connection()
             if ehr_conn:
                 ehr_cursor = ehr_conn.cursor()
                 
-                # eHR employee number = the HR employee ID when numeric (payroll joins
-                # rely on nEmp_id == nEmpNo == vEmpNo)
-                ehr_cursor.execute("SELECT ISNULL(MAX(nEmpNo), 0) + 1 FROM Employee")
+                # New internal ID: never reuse one that an earlier employee's records still have
+                ehr_cursor.execute("""
+                    SELECT MAX(v) + 1 FROM (
+                        SELECT ISNULL(MAX(nEmp_id), 0) AS v FROM Employee
+                        UNION ALL SELECT ISNULL(MAX(nEmp_id), 0) FROM EmployeeCompany
+                        UNION ALL SELECT ISNULL(MAX(nEmp_id), 0) FROM ESalary
+                        UNION ALL SELECT ISNULL(MAX(nEmp_id), 0) FROM EAddress
+                        UNION ALL SELECT ISNULL(MAX(nEmp_id), 0) FROM EContact
+                        UNION ALL SELECT ISNULL(MAX(nEmp_id), 0) FROM EProofNos
+                        UNION ALL SELECT CAST(ISNULL(IDENT_CURRENT('Employee'), 0) AS INT)
+                    ) m
+                """)
                 next_ehr_empno = ehr_cursor.fetchone()[0]
+                # Employee number = the HR employee ID when it is numeric and free
+                ehr_cursor.execute("SELECT ISNULL(MAX(nEmpNo), 0) + 1 FROM Employee")
+                ehr_emp_number = ehr_cursor.fetchone()[0]
                 if employee_id.isdigit():
-                    ehr_cursor.execute("SELECT COUNT(*) FROM Employee WHERE nEmpNo = ? OR nEmp_id = ?",
-                                       (int(employee_id), int(employee_id)))
+                    ehr_cursor.execute("SELECT COUNT(*) FROM Employee WHERE nEmpNo = ?", (int(employee_id),))
                     if ehr_cursor.fetchone()[0] == 0:
-                        next_ehr_empno = int(employee_id)
+                        ehr_emp_number = int(employee_id)
 
                 # Convert gender to eHR format (1=Male, 2=Female)
                 ehr_gender = 2 if str(gender or '').upper().startswith('F') else 1
@@ -2828,7 +3124,7 @@ def create_employee():
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, GETDATE(), 1);
                     SET IDENTITY_INSERT Employee OFF;
                 """, (
-                    next_ehr_empno, next_ehr_empno, employee_id, employee_id, full_name, last_name, ehr_gender,
+                    next_ehr_empno, ehr_emp_number, employee_id, employee_id, full_name, last_name, ehr_gender,
                     date_of_birth if date_of_birth else None,
                     hire_date,
                     blood_group_id if blood_group_id else None,
@@ -2844,7 +3140,7 @@ def create_employee():
                         wUnit_id, Live, D, U
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, GETDATE(), 1)
                 """, (
-                    next_ehr_empno, designation_id or None, cat_id, data.get('branch_id') or 1,
+                    next_ehr_empno, designation_id or None, cat_id, data.get('branch_id') or _default_branch(ehr_cursor),
                     dept_id, division_id, hire_date,
                     float(gross_salary or 0), float(gross_salary or 0), float(net_pay or 0),
                     float(_s['pf_deduction']), float(_s['esi_deduction']),
@@ -2910,9 +3206,10 @@ def create_employee():
                 
                 ehr_conn.commit()
                 ehr_conn.close()
-                logger.info(f"Employee {employee_id} inserted into eHR (nEmpNo: {next_ehr_empno}) with salary, address, PF/ESI, and contact data")
+                logger.info(f"Employee {employee_id} inserted into eHR (nEmp_id: {next_ehr_empno}) with salary, address, PF/ESI, and contact data")
         except Exception as ehr_error:
-            logger.warning(f"Could not insert into eHR database (non-critical): {ehr_error}")
+            logger.error(f"New employee {employee_id} not fully saved to payroll master: {ehr_error}")
+            payroll_warning = ' - WARNING: payroll details were not saved. Please contact support.'
             # Continue anyway - VesHRMS.db insert was successful
         
         audit_log('EMPLOYEE_CREATED', current_user, {
@@ -2923,7 +3220,7 @@ def create_employee():
         
         # Return credentials to HR (no email sending)
         return jsonify({
-            'message': 'Employee created successfully',
+            'message': 'Employee created successfully' + payroll_warning,
             'employee': {
                 'id': new_user_id,
                 'employee_id': employee_id,
@@ -3030,11 +3327,11 @@ def get_employee_details(employee_id):
                            contact.vPContactNos, contact.vMobileNos, contact.vEmailid, contact.vWatsApp
                     FROM Employee e
                     LEFT JOIN Eview ev ON e.vEmpNo = ev.vEmpNo
-                    LEFT JOIN EmployeeCompany ec ON e.nEmpNo = ec.nEmp_id
-                    LEFT JOIN EAddress addr_perm ON e.nEmpNo = addr_perm.nEmp_id AND addr_perm.fAddrs_Type = 1
-                    LEFT JOIN EAddress addr_curr ON e.nEmpNo = addr_curr.nEmp_id AND addr_curr.fAddrs_Type = 2
-                    LEFT JOIN EProofNos pf ON e.nEmpNo = pf.nEmp_id
-                    LEFT JOIN EContact contact ON e.nEmpNo = contact.nEmp_id
+                    LEFT JOIN EmployeeCompany ec ON e.nEmp_id = ec.nEmp_id
+                    LEFT JOIN EAddress addr_perm ON e.nEmp_id = addr_perm.nEmp_id AND addr_perm.fAddrs_Type = 1
+                    LEFT JOIN EAddress addr_curr ON e.nEmp_id = addr_curr.nEmp_id AND addr_curr.fAddrs_Type = 2
+                    LEFT JOIN EProofNos pf ON e.nEmp_id = pf.nEmp_id
+                    LEFT JOIN EContact contact ON e.nEmp_id = contact.nEmp_id
                     WHERE e.vEmpNo = ?
                 """, (str(employee_id),))
                 ehr_emp = ehr_cursor.fetchone()
@@ -3655,6 +3952,10 @@ def update_employee(employee_id):
             users_values['notice_period_days'] = _to_int(normalized_data.get('resign_notice_days'))
         if 'el_entitlement' in normalized_data:
             users_values['el_entitlement'] = _to_float(normalized_data.get('el_entitlement'))
+        # The payroll view drops people without these, so a blank never overwrites a value
+        for f in ('branch_id', 'division_id', 'division', 'department_id', 'department', 'employee_category', 'blood_group_id'):
+            if normalized_data.get(f) in ('', None):
+                normalized_data.pop(f, None)
         for f in ('blood_group_id', 'designation_id', 'shift', 'bus_id'):
             if f in normalized_data and normalized_data[f] in ('',):
                 users_values[f] = None
@@ -3738,8 +4039,9 @@ def update_employee(employee_id):
             if ehr_conn:
                 ehr_cursor = ehr_conn.cursor()
                 
-                # Get nEmpNo from eHR for this employee
-                ehr_cursor.execute("SELECT nEmpNo FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
+                # Detail tables link by the internal nEmp_id, which can differ from the
+                # employee number, so nEmpNo below holds Employee.nEmp_id
+                ehr_cursor.execute("SELECT nEmp_id FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
                 ehr_emp = ehr_cursor.fetchone()
                 
                 if ehr_emp:
@@ -3830,7 +4132,7 @@ def update_employee(employee_id):
                         emp_updates.append("U = 1")
                         emp_updates.append("D = GETDATE()")
                         emp_params.append(nEmpNo)
-                        ehr_cursor.execute(f"UPDATE Employee SET {', '.join(emp_updates)} WHERE nEmpNo = ?", emp_params)
+                        ehr_cursor.execute(f"UPDATE Employee SET {', '.join(emp_updates)} WHERE nEmp_id = ?", emp_params)
                     
                     # Update EmployeeCompany (salary, PF, ESI)
                     comp_updates = []
@@ -4111,7 +4413,7 @@ def update_employee(employee_id):
                             ))
                     
                     ehr_conn.commit()
-                    logger.info(f"Updated eHR data for employee {employee_id} (nEmpNo: {nEmpNo})")
+                    logger.info(f"Updated eHR data for employee {employee_id} (nEmp_id: {nEmpNo})")
                 
                 ehr_conn.close()
         except Exception as ehr_err:
@@ -4142,11 +4444,11 @@ def get_all_attendance():
             return jsonify({'error': 'Unauthorized'}), 403
         
         # Get filter parameters
-        date_from = request.args.get('date_from')
-        date_to = request.args.get('date_to')
+        date_from = request.args.get('date_from') or request.args.get('date')
+        date_to = request.args.get('date_to') or request.args.get('date')
         department = request.args.get('department')
         division_filter = request.args.get('division', '').strip()
-        search = request.args.get('search', '').strip()
+        search = (request.args.get('search') or request.args.get('employee_id') or '').strip()
         
         # Get ves_hrms connection for employee info
         conn = get_db_connection()
@@ -4169,7 +4471,7 @@ def get_all_attendance():
                 departments.append(dept_str)
         
         # Get ALL employees for the roster (to detect absent)
-        cursor.execute("SELECT employee_id, full_name, department, employee_category FROM users WHERE is_active = 1")
+        cursor.execute("SELECT employee_id, full_name, department, employee_category FROM users WHERE is_active = 1 AND (role = 'Employee' OR employee_id IN (SELECT vEmpNo FROM Employee))")
         all_employees = cursor.fetchall()
         user_map = {}
         for row in all_employees:
@@ -4250,23 +4552,19 @@ def get_all_attendance():
             date_filter += " AND CAST(LogDate AS DATE) <= ?"
             params.append(date_to)
         
-        # Query all punch records for the date range
-        query = f"""
-            SELECT UserId, LogDate, Direction
-            FROM [{table_name}]
-            WHERE 1=1 {date_filter}
-            ORDER BY UserId, LogDate
-        """
-        punch_cursor.execute(query, params)
-        raw_punches = punch_cursor.fetchall()
         punch_conn.close()
+        # Every month in the range, not only the first one
+        range_from = date_from or query_date.strftime('%Y-%m-01')
+        range_to = date_to or datetime.now().strftime('%Y-%m-%d')
+        raw_punches = _fetch_live_punches(range_from, range_to)
+        corrections = _fetch_attendance_corrections(range_from, range_to)
         
         # Group punches by employee + date, pair IN/OUT
         from collections import defaultdict
         punches_grouped = defaultdict(list)
         for p in raw_punches:
             emp_id = str(p['UserId']).strip()
-            punch_date = p['LogDate'].strftime('%Y-%m-%d') if hasattr(p['LogDate'], 'strftime') else str(p['LogDate'])[:10]
+            punch_date = p['WorkDay']
             key = (emp_id, punch_date)
             punches_grouped[key].append({
                 'time': p['LogDate'],
@@ -4353,7 +4651,8 @@ def get_all_attendance():
                 hours_worked = round(max(0, diff), 2)
                 
                 # Calculate OT
-                ot_threshold_hours = shift_info['ot_threshold_mins'] / 60.0
+                # OT = time beyond the length of the shift
+                ot_threshold_hours = shift_length_hours(shift_info['shift_hours'])
                 if hours_worked > ot_threshold_hours:
                     ot_hours = round(hours_worked - ot_threshold_hours, 2)
                     total_ot_hours += ot_hours
@@ -4370,7 +4669,7 @@ def get_all_attendance():
                     shift_start_parts = shift_start.split(':')
                     grace_time = datetime.strptime(shift_start, '%H:%M') + timedelta(minutes=15)
                     punch_time_obj = datetime.strptime(in_time, '%H:%M')
-                    if punch_time_obj > grace_time:
+                    if is_late_in(first_in, shift_start):
                         is_late = True
                         status = 'Late'
                         late_count += 1
@@ -4439,6 +4738,23 @@ def get_all_attendance():
                             'punch_count': 0
                         })
         
+        # HR corrections replace what the device recorded
+        merged = []
+        for rec in attendance_records + absent_records:
+            fix = corrections.get((rec['employee_id'], rec['date']))
+            if fix:
+                rec.update(fix)
+                rec['is_late'] = fix['status'] == 'Late'
+                limit = shift_length_hours(shift_map.get(rec['employee_id'], {}).get('shift_hours'))
+                rec['ot_hours'] = round(max(0, fix['hours_worked'] - limit), 2)
+            merged.append(rec)
+        attendance_records = [r for r in merged if r['status'] not in ('Absent', 'Leave')]
+        absent_records = [r for r in merged if r['status'] in ('Absent', 'Leave')]
+        present_count = len(attendance_records)
+        late_count = sum(1 for r in attendance_records if r['is_late'])
+        ot_employee_count = sum(1 for r in attendance_records if r['ot_hours'] > 0)
+        total_ot_hours = sum(r['ot_hours'] for r in attendance_records)
+        
         # Sort: present first (by employee name), then absent
         attendance_records.sort(key=lambda x: (x['date'], x['full_name']))
         absent_records.sort(key=lambda x: (x['date'], x['full_name']))
@@ -4500,6 +4816,7 @@ def get_shift_attendance_summary():
         rows = cur.fetchall()
         conn.close()
 
+        live = get_live_attendance_days(date, date)
         present_set = {'present', 'late', 'wfh', 'half day'}
         shifts = {}
         for r in rows:
@@ -4507,8 +4824,9 @@ def get_shift_attendance_summary():
             if sn not in shifts:
                 shifts[sn] = {'shift_name': sn, 'total': 0, 'present': 0, 'absent': 0, 'employees': []}
             grp = shifts[sn]
-            status = (r['status'] or 'No Record')
-            is_present = status.lower() in present_set
+            day = live.get((str(r['employee_id']).strip(), date), {})
+            status = day.get('status') or 'No Record'
+            is_present = status.lower().replace(chr(45),chr(32)) in present_set
             grp['total'] += 1
             if is_present:
                 grp['present'] += 1
@@ -4519,8 +4837,8 @@ def get_shift_attendance_summary():
                 'full_name': r['full_name'],
                 'department': r['department'] or '',
                 'status': status,
-                'clock_in': str(r['clock_in']) if r['clock_in'] else None,
-                'clock_out': str(r['clock_out']) if r['clock_out'] else None,
+                'clock_in': day.get('clock_in'),
+                'clock_out': day.get('clock_out'),
             })
 
         summary = sorted(shifts.values(), key=lambda x: x['shift_name'])
@@ -4620,21 +4938,15 @@ def get_employee_attendance_history():
                 continue
             
             # Get all punches for this employee in this month
-            punch_cursor.execute(f"""
-                SELECT LogDate, Direction
-                FROM [{table_name}]
-                WHERE UserId = ?
-                ORDER BY LogDate
-            """, (employee_id,))
-            
-            month_punches = punch_cursor.fetchall()
+            import calendar
+            month_end = calendar.monthrange(year, month)[1]
+            month_punches = _fetch_live_punches(f"{year}-{month:02d}-01", f"{year}-{month:02d}-{month_end:02d}", employee_id)
             
             # Group by date
             from collections import defaultdict
             daily = defaultdict(list)
             for p in month_punches:
-                d = p['LogDate'].strftime('%Y-%m-%d') if hasattr(p['LogDate'], 'strftime') else str(p['LogDate'])[:10]
-                daily[d].append(p)
+                daily[p['WorkDay']].append(p)
             
             # Generate records for each working day in the month
             import calendar
@@ -4675,7 +4987,7 @@ def get_employee_attendance_history():
                     if first_in and last_out:
                         diff = (last_out - first_in).total_seconds() / 3600
                         hours_worked = round(max(0, diff), 2)
-                        ot_threshold = shift_info['ot_threshold_mins'] / 60.0
+                        ot_threshold = shift_length_hours(shift_info['shift_hours'])
                         if hours_worked > ot_threshold:
                             ot_hours = round(hours_worked - ot_threshold, 2)
                     
@@ -4685,7 +4997,7 @@ def get_employee_attendance_history():
                         if first_in:
                             in_time_str = first_in.strftime('%H:%M') if hasattr(first_in, 'strftime') else str(first_in)[11:16]
                             grace = datetime.strptime(shift_info['shift_from'][:5], '%H:%M') + timedelta(minutes=15)
-                            if datetime.strptime(in_time_str, '%H:%M') > grace:
+                            if is_late_in(first_in, shift_info['shift_from']):
                                 is_late = True
                                 status = 'Late'
                     except:
@@ -4828,7 +5140,7 @@ def modify_attendance(attendance_id):
                 status = COALESCE(?, status),
                 hours_worked = COALESCE(?, hours_worked),
                 notes = ?,
-                updated_at = datetime('now')
+                updated_at = GETDATE()
             WHERE id = ?
         """, (clock_in, clock_out, status, hours_worked, 
               notes + f" [Modified by {username}]", attendance_id))
@@ -4946,42 +5258,59 @@ def get_attendance_report():
         
         cursor = conn.cursor()
         
-        query = """
-            SELECT u.employee_id, u.full_name, u.department, u.shift,
-                   COUNT(CASE WHEN a.status = 'Present' THEN 1 END) as present_days,
-                   COUNT(CASE WHEN a.status = 'Absent' THEN 1 END) as absent_days,
-                   ROUND(AVG(a.hours_worked), 2) as avg_hours,
-                   SUM(a.hours_worked) as total_hours
-            FROM users u
-            LEFT JOIN attendance a ON u.employee_id = a.employee_id 
-                AND a.date BETWEEN ? AND ?
-            WHERE u.is_active = 1
-        """
-        params = [date_from, date_to]
-        
+        query = "SELECT employee_id, full_name, department, shift, hire_date FROM users WHERE is_active = 1 AND (role = 'Employee' OR employee_id IN (SELECT vEmpNo FROM Employee))"
+        params = []
         if department and department != 'all':
-            query += " AND u.department = ?"
+            query += " AND department = ?"
             params.append(department)
+        cursor.execute(query + " ORDER BY department, full_name", params)
+        people = cursor.fetchall()
         
-        query += " GROUP BY u.employee_id, u.full_name, u.department, u.shift ORDER BY u.department, u.full_name"
-        
-        cursor.execute(query, params)
-        report_data = cursor.fetchall()
-        
-        # Get summary stats
-        cursor.execute("""
-            SELECT 
-                COUNT(DISTINCT a.employee_id) as total_employees,
-                COUNT(CASE WHEN a.status = 'Present' THEN 1 END) as total_present,
-                COUNT(CASE WHEN a.status = 'Absent' THEN 1 END) as total_absent,
-                ROUND(AVG(a.hours_worked), 2) as avg_hours_all
-            FROM attendance a
-            JOIN users u ON a.employee_id = u.employee_id
-            WHERE a.date BETWEEN ? AND ? AND u.is_active = 1
-        """, [date_from, date_to])
-        summary = cursor.fetchone()
-        
+        holidays = set()
+        try:
+            cursor.execute("SELECT holiday_date FROM holidays WHERE holiday_date >= ? AND holiday_date <= ?", (date_from, date_to))
+            holidays = {str(r['holiday_date'])[:10] for r in cursor.fetchall()}
+        except Exception as e:
+            logger.warning(f"Could not load holidays: {e}")
         conn.close()
+        
+        live = get_live_attendance_days(date_from, date_to)
+        by_emp = {}
+        for (emp, day), rec in live.items():
+            by_emp.setdefault(emp, {})[day] = rec
+        
+        # Working days: Monday to Saturday, not a holiday, not in the future
+        working_days = []
+        d = datetime.strptime(date_from, '%Y-%m-%d')
+        last = min(datetime.strptime(date_to, '%Y-%m-%d'), datetime.now())
+        while d <= last:
+            ds = d.strftime('%Y-%m-%d')
+            if d.weekday() != 6 and ds not in holidays:
+                working_days.append(ds)
+            d += timedelta(days=1)
+        
+        report_data = []
+        for u in people:
+            mine = by_emp.get(str(u['employee_id']).strip(), {})
+            came = [r for r in mine.values() if r['status'] not in ('Absent', 'Leave')]
+            joined = str(u['hire_date'])[:10] if u['hire_date'] else ''
+            absent = sum(1 for ds in working_days if ds >= joined and mine.get(ds, {'status': 'Absent'})['status'] == 'Absent')
+            hours = [r['hours_worked'] for r in came if r['hours_worked']]
+            report_data.append({
+                'employee_id': u['employee_id'], 'full_name': u['full_name'],
+                'department': u['department'], 'shift': u['shift'],
+                'present_days': len(came), 'absent_days': absent,
+                'late_days': sum(1 for r in came if r['status'] == 'Late'),
+                'avg_hours': round(sum(hours) / len(hours), 2) if hours else 0,
+                'total_hours': round(sum(hours), 2), '_n': len(hours),
+            })
+        n_hours = sum(r.pop('_n') for r in report_data)
+        summary = {
+            'total_employees': len(report_data),
+            'total_present': sum(r['present_days'] for r in report_data),
+            'total_absent': sum(r['absent_days'] for r in report_data),
+            'avg_hours_all': round(sum(r['total_hours'] for r in report_data) / n_hours, 2) if n_hours else 0,
+        }
         
         if export_format == 'csv':
             # Generate CSV
@@ -5330,7 +5659,7 @@ def search_employees():
     """Advanced employee search with filters"""
     try:
         # Get query parameters
-        search_term = request.args.get('q', '').strip()
+        search_term = (request.args.get('q') or request.args.get('search') or '').strip()
         department = request.args.get('department', '').strip()
         designation = request.args.get('designation', '').strip()
         division_filter = request.args.get('division', '').strip()
@@ -5393,7 +5722,8 @@ def search_employees():
         
         # Add pagination (SQL Server syntax)
         offset = (page - 1) * per_page
-        base_query += f" ORDER BY full_name OFFSET {offset} ROWS FETCH NEXT {per_page} ROWS ONLY"
+        # The division is filtered further down, so the page is cut there
+        base_query += " ORDER BY full_name" if division_filter else f" ORDER BY full_name OFFSET {offset} ROWS FETCH NEXT {per_page} ROWS ONLY"
         
         cursor.execute(base_query, params)
         employees = cursor.fetchall()
@@ -5411,6 +5741,10 @@ def search_employees():
                     FROM Eview WHERE Live = 1
                 """)
                 ehr_rows = ehr_cursor.fetchall()
+                ehr_cursor.execute(MONTHLY_SALARY_SQL)
+                pay = {str(r['emp']).strip(): r['gross'] for r in ehr_cursor.fetchall()}
+                for emp in employee_list:
+                    emp['salary'] = pay.get(str(emp.get('employee_id', '')).strip()) or None
                 ehr_conn.close()
                 
                 # Build lookup map by employee number
@@ -5437,6 +5771,7 @@ def search_employees():
                 if division_filter:
                     employee_list = [e for e in employee_list if e.get('division', '') == division_filter]
                     total = len(employee_list)
+                    employee_list = employee_list[offset:offset + per_page]
         except Exception as ehr_err:
             logger.warning(f"Could not enrich with eHR data: {ehr_err}")
         
@@ -5502,7 +5837,7 @@ def get_blood_groups_lookup():
             return jsonify({'error': 'Database connection failed'}), 500
         
         cursor = conn.cursor()
-        cursor.execute("SELECT id, blood_group_name as blood_group FROM blood_groups ORDER BY blood_group_name")
+        cursor.execute("SELECT nBloodGrp_id AS id, vBloodGroup AS blood_group FROM BloodGroup WHERE Live = 1 ORDER BY vBloodGroup")
         blood_groups = cursor.fetchall()
         conn.close()
         
@@ -5832,8 +6167,8 @@ def get_employee_education(employee_id):
         if not conn:
             return jsonify({'education': []}), 200
         cursor = conn.cursor()
-        # Get nEmpNo
-        cursor.execute("SELECT nEmpNo FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
+        # Get the internal ID (detail tables link by nEmp_id)
+        cursor.execute("SELECT nEmp_id FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
         emp = cursor.fetchone()
         if not emp:
             conn.close()
@@ -5896,8 +6231,8 @@ def save_employee_education(employee_id):
             return jsonify({'error': 'eHR connection failed'}), 500
         cursor = conn.cursor()
 
-        # Get nEmpNo
-        cursor.execute("SELECT nEmpNo FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
+        # Get the internal ID (detail tables link by nEmp_id)
+        cursor.execute("SELECT nEmp_id FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
         emp = cursor.fetchone()
         if not emp:
             conn.close()
@@ -5952,7 +6287,7 @@ def get_employee_family(employee_id):
             return jsonify({'family': []}), 200
         cursor = conn.cursor()
 
-        cursor.execute("SELECT nEmpNo FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
+        cursor.execute("SELECT nEmp_id FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
         emp = cursor.fetchone()
         if not emp:
             conn.close()
@@ -6012,7 +6347,7 @@ def save_employee_family(employee_id):
             return jsonify({'error': 'eHR connection failed'}), 500
         cursor = conn.cursor()
 
-        cursor.execute("SELECT nEmpNo FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
+        cursor.execute("SELECT nEmp_id FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
         emp = cursor.fetchone()
         if not emp:
             conn.close()
@@ -6061,7 +6396,7 @@ def get_employee_experience(employee_id):
             return jsonify({'experience': []}), 200
         cursor = conn.cursor()
 
-        cursor.execute("SELECT nEmpNo FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
+        cursor.execute("SELECT nEmp_id FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
         emp = cursor.fetchone()
         if not emp:
             conn.close()
@@ -6112,7 +6447,7 @@ def save_employee_experience(employee_id):
             return jsonify({'error': 'eHR connection failed'}), 500
         cursor = conn.cursor()
 
-        cursor.execute("SELECT nEmpNo FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
+        cursor.execute("SELECT nEmp_id FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
         emp = cursor.fetchone()
         if not emp:
             conn.close()
@@ -6159,7 +6494,7 @@ def get_employee_languages(employee_id):
             return jsonify({'languages': []}), 200
         cursor = conn.cursor()
 
-        cursor.execute("SELECT nEmpNo FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
+        cursor.execute("SELECT nEmp_id FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
         emp = cursor.fetchone()
         if not emp:
             conn.close()
@@ -6211,7 +6546,7 @@ def save_employee_languages(employee_id):
             return jsonify({'error': 'eHR connection failed'}), 500
         cursor = conn.cursor()
 
-        cursor.execute("SELECT nEmpNo FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
+        cursor.execute("SELECT nEmp_id FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
         emp = cursor.fetchone()
         if not emp:
             conn.close()
@@ -6341,7 +6676,7 @@ def get_employee_resign(employee_id):
             return jsonify({'resign': {}}), 200
         cursor = conn.cursor()
 
-        cursor.execute("SELECT nEmpNo FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
+        cursor.execute("SELECT nEmp_id FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
         emp = cursor.fetchone()
         if not emp:
             conn.close()
@@ -6352,7 +6687,7 @@ def get_employee_resign(employee_id):
                    nFFEli, nIDDebit, nUniformDebit, nOthDebit, nRefund,
                    nLock, nConfirm
             FROM Employee
-            WHERE nEmpNo = ?
+            WHERE nEmp_id = ?
         """, (emp[0],))
         r = cursor.fetchone()
         conn.close()
@@ -6398,7 +6733,7 @@ def update_employee_resign(employee_id):
             return jsonify({'error': 'eHR connection failed'}), 500
         cursor = conn.cursor()
 
-        cursor.execute("SELECT nEmpNo FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
+        cursor.execute("SELECT nEmp_id FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
         emp = cursor.fetchone()
         if not emp:
             conn.close()
@@ -6440,7 +6775,7 @@ def update_employee_resign(employee_id):
             return jsonify({'error': 'No fields to update'}), 400
 
         params.append(nEmpNo)
-        sql = f"UPDATE Employee SET {', '.join(set_clauses)} WHERE nEmpNo = ?"
+        sql = f"UPDATE Employee SET {', '.join(set_clauses)} WHERE nEmp_id = ?"
         cursor.execute(sql, params)
         conn.commit()
         conn.close()
@@ -6463,7 +6798,7 @@ def get_employee_amenities(employee_id):
             return jsonify({'amenities': {}}), 200
         cursor = conn.cursor()
 
-        cursor.execute("SELECT nEmpNo FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
+        cursor.execute("SELECT nEmp_id FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
         emp = cursor.fetchone()
         if not emp:
             conn.close()
@@ -6513,7 +6848,7 @@ def save_employee_amenities(employee_id):
             return jsonify({'error': 'eHR connection failed'}), 500
         cursor = conn.cursor()
 
-        cursor.execute("SELECT nEmpNo FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
+        cursor.execute("SELECT nEmp_id FROM Employee WHERE vEmpNo = ?", (str(employee_id),))
         emp = cursor.fetchone()
         if not emp:
             conn.close()
@@ -6601,18 +6936,19 @@ def get_salary_configs():
                 FROM ESalary
                 WHERE nNetPay > 0
             ) s ON e.nEmp_id = s.nEmp_id AND s.rn = 1
-            WHERE e.Live = 1
+            WHERE e.Live = 1 AND (ISNULL(e.DOLI, '1900-01-01') <= '1901-01-01' OR e.RDOL >= CAST(GETDATE() AS DATE))
             ORDER BY e.vDepartment, e.vName
         """)
         employees = cursor.fetchall()
+        cursor.execute(MONTHLY_SALARY_SQL)
+        on_file = {str(r['emp']).strip(): float(r['gross'] or 0) for r in cursor.fetchall()}
         
         conn.close()
         
         # Format response for frontend
         salary_configs = []
         for emp in employees:
-            day_sal = float(emp['day_salary'] or 0)
-            basic_salary = day_sal * 26  # Monthly basic
+            basic_salary = on_file.get(str(emp['employee_id']).strip(), 0)
             salary_configs.append({
                 'employee_id': str(emp['employee_id']),
                 'full_name': emp['full_name'],
@@ -6634,280 +6970,136 @@ def get_salary_configs():
 @app.route('/api/hr/payroll/salary-config/<employee_id>', methods=['PUT'])
 @jwt_required()
 def update_salary_config(employee_id):
-    """
-    Note: Salary updates should be done in the eHR/Deeproots system directly.
-    This endpoint informs the user about where to update salary.
-    """
+    """HR sets the monthly gross salary; the breakup follows the client's Excel formula"""
+    if get_jwt().get('role', '') not in ('HR', 'Admin', 'MD'):
+        return jsonify({'error': 'Unauthorized'}), 403
     try:
-        jwt_claims = get_jwt()
-        user_role = jwt_claims.get('role', '')
-        
-        if user_role not in ('HR', 'Admin', 'MD'):
-            return jsonify({'error': 'Unauthorized'}), 403
-        
-        # Salary data is managed in eHR system
-        return jsonify({
-            'message': 'Salary data is managed in the eHR/Deeproots system. Please use the Deeproots application to update employee salary configurations.',
-            'note': 'This tool displays salary data from the existing eHR database for viewing purposes.'
-        }), 200
-        
+        gross = float((request.get_json(silent=True) or {}).get('basic_salary') or 0)
+    except (TypeError, ValueError):
+        gross = 0
+    if not 0 < gross <= 10000000:
+        return jsonify({'error': 'Please enter the monthly gross salary'}), 400
+    conn = get_ehr_db_connection()
+    if not conn:
+        return jsonify({'error': 'Database connection failed'}), 500
+    try:
+        c = compute_salary_from_gross(gross)
+        cur = conn.cursor()
+        cur.execute("""UPDATE ec SET nGross = ?, nSalary = ?, nNetPay = ?, nPF = ?, nESI = ?, nEPF = ?, nEESI = ?, CTC = ?, nBonus = ?, SALHR = ?
+                       OUTPUT INSERTED.nEmp_id AS id FROM EmployeeCompany ec JOIN Employee e ON e.nEmp_id = ec.nEmp_id
+                       WHERE e.vEmpNo = ? AND ec.RLive = 1""",
+                    (gross, gross, c['net_salary'], c['pf_deduction'], c['esi_deduction'], c['pf_contribution'], c['esi_contribution'],
+                     c['ctc'], c['bonus'], c['ot_per_hour'], str(employee_id)))
+        if not cur.fetchall():
+            return jsonify({'error': 'Employee not found'}), 404
+        cur.execute("UPDATE users SET gross_salary = ?, salary = ?, ctc = ?, salary_per_hour = ?, pf_contribution = ?, esi_contribution = ?, net_pay = ?, updated_at = GETDATE() WHERE employee_id = ?",
+                    (gross, c['per_day'], c['ctc'], c['ot_per_hour'], c['pf_contribution'], c['esi_contribution'], c['net_salary'], str(employee_id)))
+        conn.commit()
+        audit_log('SALARY_UPDATED', get_jwt_identity(), {'employee_id': employee_id})
+        return jsonify({'message': 'Monthly salary saved. It is used the next time payroll is calculated.'}), 200
     except Exception as e:
+        conn.rollback()
         logger.error(f"Update salary config error: {e}")
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Failed to save the salary'}), 500
+    finally:
+        conn.close()
+
+
+def _payroll_month(text):
+    try:
+        d = datetime.strptime(str(text or ''), '%Y-%m')
+        return (d.year, d.month) if 2000 < d.year < 2100 else None
+    except ValueError:
+        return None
+
+
+def _payroll_run(cur, year, month):
+    """Who made this month's payroll: the old software, this HRMS, or nobody yet"""
+    cur.execute("SELECT COUNT(*) AS n FROM ESalary WHERE nYear = ? AND nMonth_id = ? AND nDateLog_id < ?", (year, month, payroll_engine.RUN_BASE))
+    if cur.fetchone()['n']:
+        return {'source': 'old', 'status': 'Final'}
+    cur.execute("SELECT status, processed_by, processed_at, finalized_by, finalized_at FROM payroll_runs WHERE month = ?", (f'{year}-{month:02d}',))
+    row = cur.fetchone()
+    if not row:
+        return {'source': 'none', 'status': 'Not calculated'}
+    return {'source': 'hrms', 'status': row['status'], 'processed_by': row['processed_by'], 'processed_at': str(row['processed_at'] or '')[:16],
+            'finalized_by': row['finalized_by'], 'finalized_at': str(row['finalized_at'] or '')[:16]}
 
 
 @app.route('/api/hr/payroll/calculate', methods=['POST'])
 @jwt_required()
 def calculate_payroll():
-    """Calculate payroll for employees for a specific month"""
+    """Calculate one month from attendance, leave, overtime and salary, and save it"""
+    if get_jwt().get('role', '') not in ('HR', 'Admin', 'MD'):
+        return jsonify({'error': 'Unauthorized'}), 403
+    body, user = request.get_json(silent=True) or {}, get_jwt_identity()
+    ym = _payroll_month(body.get('month'))
+    if not ym:
+        return jsonify({'error': 'Month is required (YYYY-MM format)'}), 400
+    today = datetime.now().date()
+    if ym > (today.year, today.month):
+        return jsonify({'error': 'This month has not started yet'}), 400
+    only = str(body.get('employee_id') or '').strip() or None
+    conn = get_ehr_db_connection()
+    if not conn:
+        return jsonify({'error': 'Database connection failed'}), 500
     try:
-        username = get_jwt_identity()
-        jwt_claims = get_jwt()
-        user_role = jwt_claims.get('role', '')
-        
-        if user_role not in ('HR', 'Admin', 'MD'):
-            return jsonify({'error': 'Unauthorized'}), 403
-        
-        data = request.get_json()
-        month = data.get('month')  # Format: YYYY-MM
-        employee_id = data.get('employee_id')  # Optional - if not provided, calculate for all
-        
-        if not month:
-            return jsonify({'error': 'Month is required (YYYY-MM format)'}), 400
-        
-        conn = get_db_connection()
-        if not conn:
-            return jsonify({'error': 'Database connection failed'}), 500
-        
-        cursor = conn.cursor()
-        
-        # Get employees to process
-        if employee_id:
-            cursor.execute("""
-                SELECT employee_id, full_name, department, salary, employee_category
-                FROM users WHERE employee_id = ? AND is_active = 1
-            """, (employee_id,))
-        else:
-            cursor.execute("""
-                SELECT employee_id, full_name, department, salary, employee_category
-                FROM users WHERE is_active = 1 AND role = 'Employee'
-            """)
-        
-        employees = cursor.fetchall()
-        
-        # Connect to eHR to get shift data
-        ehr_conn = get_ehr_db_connection()
-        if not ehr_conn:
-            conn.close()
-            return jsonify({'error': 'eHR Database connection failed'}), 500
-        
-        ehr_cursor = ehr_conn.cursor()
-        
-        # Get month date range
-        year, mon = month.split('-')
-        start_date = f"{month}-01"
-        # Get last day of month
-        import calendar
-        last_day = calendar.monthrange(int(year), int(mon))[1]
-        end_date = f"{month}-{last_day:02d}"
-        
-        # Calculate working days (excluding Sundays)
-        from datetime import date, timedelta
-        total_working_days = 0
-        current = date(int(year), int(mon), 1)
-        end = date(int(year), int(mon), last_day)
-        while current <= end:
-            if current.weekday() != 6:  # Not Sunday
-                total_working_days += 1
-            current += timedelta(days=1)
-        
-        results = []
-        
-        for emp in employees:
-            emp_id = emp['employee_id']
-            basic_salary = emp['salary'] or 0
-            
-            # Get employee's shift from eHR database
-            ehr_cursor.execute("""
-                SELECT e.nSid, s.nHrs as shift_hours, s.nOTAft as ot_threshold_mins,
-                       s.vShift as shift_name
-                FROM Eview e
-                LEFT JOIN Shift s ON e.nSid = s.nShift_id
-                WHERE e.vEmpNo = ?
-            """, (emp_id,))
-            shift_data = ehr_cursor.fetchone()
-            
-            # Use shift hours if available, otherwise default to 8
-            shift_hours = float(shift_data['shift_hours']) if shift_data and shift_data['shift_hours'] else 8.0
-            ot_threshold_mins = int(shift_data['ot_threshold_mins']) if shift_data and shift_data['ot_threshold_mins'] else 0
-            
-            # Get attendance data for the month
-            cursor.execute("""
-                SELECT COUNT(*) as present_days,
-                       SUM(COALESCE(hours_worked, 0)) as total_hours
-                FROM attendance
-                WHERE employee_id = ? AND date BETWEEN ? AND ? AND status = 'Present'
-            """, (emp_id, start_date, end_date))
-            attendance = cursor.fetchone()
-            
-            present_days = attendance['present_days'] or 0
-            total_hours = attendance['total_hours'] or 0
-            
-            # Get approved leaves for the month
-            cursor.execute("""
-                SELECT leave_type, SUM(total_days) as days
-                FROM leave_applications
-                WHERE employee_id = ? 
-                AND status = 'Approved'
-                AND ((start_date BETWEEN ? AND ?) OR (end_date BETWEEN ? AND ?))
-                GROUP BY leave_type
-            """, (emp_id, start_date, end_date, start_date, end_date))
-            leaves = cursor.fetchall()
-            
-            paid_leave_days = 0
-            lop_days = 0
-            
-            for leave in leaves:
-                if leave['leave_type'] == 'LOP':
-                    lop_days += leave['days'] or 0
-                else:
-                    paid_leave_days += leave['days'] or 0
-            
-            # Calculate overtime using shift-based thresholds (Deeproots method)
-            # Expected hours = present days × shift hours
-            expected_hours = present_days * shift_hours
-            
-            # OT threshold in hours (convert minutes to hours)
-            ot_threshold_hours = ot_threshold_mins / 60.0 if ot_threshold_mins > 0 else shift_hours
-            
-            # Auto-calculated OT from punch data
-            total_shift_time = present_days * ot_threshold_hours if ot_threshold_hours > 0 else expected_hours
-            auto_overtime_hours = max(0, total_hours - total_shift_time)
-            
-            # Manual OT entries from ot_entries table
-            cursor.execute("""
-                SELECT COALESCE(SUM(ot_hours), 0) as manual_ot,
-                       COALESCE(SUM(holiday_ot_hours), 0) as holiday_ot
-                FROM ot_entries
-                WHERE employee_id = ? AND date BETWEEN ? AND ?
-            """, (emp_id, start_date, end_date))
-            manual_ot_data = cursor.fetchone()
-            manual_ot_hours = float(manual_ot_data['manual_ot'] or 0)
-            holiday_ot_hours = float(manual_ot_data['holiday_ot'] or 0)
-            
-            # Total overtime = auto + manual
-            overtime_hours = auto_overtime_hours + manual_ot_hours
-            
-            # Calculate per day salary (26 days standard like Deeproots)
-            salary_days = 26  # Standard salary days
-            per_day_salary = basic_salary / salary_days
-            per_hour_salary = per_day_salary / shift_hours if shift_hours > 0 else per_day_salary / 8
-            
-            # Calculate components
-            absent_days = total_working_days - present_days - paid_leave_days - lop_days
-            absent_days = max(0, absent_days)  # Can't be negative
-            
-            # Earnings (Deeproots formula)
-            # Basic earned based on days worked  
-            basic_earned = per_day_salary * present_days
-            leave_pay = per_day_salary * paid_leave_days
-            
-            # Overtime pay: 1.5x for regular OT, 2x for holiday OT (Deeproots standard)
-            regular_ot_pay = per_hour_salary * 1.5 * overtime_hours
-            holiday_ot_pay = per_hour_salary * 2.0 * holiday_ot_hours
-            overtime_pay = regular_ot_pay + holiday_ot_pay
-            
-            # Standard allowances (can be customized)
-            hra = basic_salary * 0.1  # 10% HRA
-            conveyance = 1600  # Fixed conveyance
-            medical = 1250  # Fixed medical
-            total_allowances = hra + conveyance + medical
-            
-            # Deductions
-            lop_deduction = per_day_salary * lop_days
-            absent_deduction = per_day_salary * absent_days
-            
-            # Standard deductions
-            # PF per client's model: 12% of earned Basic & DA (50% of earned), capped at PF_WAGE_CEILING
-            pf = excel_round(min(excel_round((basic_earned + leave_pay) * 0.50), PF_WAGE_CEILING) * 0.12)
-            professional_tax = 200 if basic_salary > 10000 else 0  # PT
-            
-            total_deductions = lop_deduction + absent_deduction + pf + professional_tax
-            
-            # Calculate gross and net
-            gross_salary = basic_earned + leave_pay + overtime_pay + total_allowances
-            net_pay = gross_salary - total_deductions
-            net_pay = max(0, net_pay)  # Can't be negative
-            
-            # Save to payroll table (SQL Server compatible MERGE)
-            cursor.execute("""
-                MERGE INTO payroll AS target
-                USING (SELECT ? AS employee_id, ? AS month) AS source
-                ON target.employee_id = source.employee_id AND target.month = source.month
-                WHEN MATCHED THEN
-                    UPDATE SET basic_salary = ?, allowances = ?, overtime_pay = ?, 
-                              deductions = ?, net_pay = ?, worked_days = ?, 
-                              leave_days = ?, processed_by = ?, processed_at = GETDATE()
-                WHEN NOT MATCHED THEN
-                    INSERT (employee_id, month, basic_salary, allowances, overtime_pay, 
-                           deductions, net_pay, worked_days, leave_days, processed_by, processed_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, GETDATE());
-            """, (emp_id, month, basic_salary, total_allowances, overtime_pay, total_deductions, 
-                  net_pay, present_days, paid_leave_days + lop_days, username,
-                  emp_id, month, basic_salary, total_allowances, overtime_pay, total_deductions, 
-                  net_pay, present_days, paid_leave_days + lop_days, username))
-
-            
-            results.append({
-                'employee_id': emp_id,
-                'employee_name': emp['full_name'],
-                'department': emp['department'],
-                'shift_name': shift_data['shift_name'] if shift_data else 'No Shift',
-                'shift_hours': shift_hours,
-                'month': month,
-                'basic_salary': round(basic_salary, 2),
-                'working_days': total_working_days,
-                'present_days': present_days,
-                'paid_leave_days': paid_leave_days,
-                'lop_days': lop_days,
-                'absent_days': absent_days,
-                'total_hours_worked': round(total_hours, 2),
-                'expected_hours': round(expected_hours, 2),
-                'overtime_hours': round(overtime_hours, 2),
-                'earnings': {
-                    'basic': round(basic_earned, 2),
-                    'leave_pay': round(leave_pay, 2),
-                    'overtime': round(overtime_pay, 2),
-                    'hra': round(hra, 2),
-                    'conveyance': conveyance,
-                    'medical': medical
-                },
-                'deductions': {
-                    'lop': round(lop_deduction, 2),
-                    'absent': round(absent_deduction, 2),
-                    'pf': round(pf, 2),
-                    'professional_tax': professional_tax
-                },
-                'gross_salary': round(gross_salary, 2),
-                'total_deductions': round(total_deductions, 2),
-                'net_pay': round(net_pay, 2)
-            })
-        
-        ehr_conn.close()
+        cur = conn.cursor()
+        run = _payroll_run(cur, *ym)
+        if run['source'] == 'old':
+            return jsonify({'error': 'This month was processed in the old software. It is kept as it is.'}), 409
+        if run['status'] == 'Final':
+            return jsonify({'error': 'This month is final. Reopen it before you calculate again.'}), 409
+        key = f'{ym[0]}-{ym[1]:02d}'
+        import calendar as _cal
+        live = get_live_attendance_days(key + '-01', f'{key}-{_cal.monthrange(*ym)[1]:02d}', only)
+        done, warnings, first, last = payroll_engine.load_month(cur, ym[0], ym[1], live, MONTHLY_SALARY_SQL, today, only)
+        payroll_engine.save_month(cur, ym[0], ym[1], first, last, done, only)
+        cur.execute("""MERGE payroll_runs AS t USING (SELECT ? AS month) AS s ON t.month = s.month
+                       WHEN MATCHED THEN UPDATE SET status = 'Draft', processed_by = ?, processed_at = GETDATE()
+                       WHEN NOT MATCHED THEN INSERT (month, status, processed_by, processed_at) VALUES (?, 'Draft', ?, GETDATE());""", (key, user, key, user))
         conn.commit()
-        conn.close()
-        
-        audit_log('PAYROLL_CALCULATED', username, {'month': month, 'employees_processed': len(results)})
-        
-        return jsonify({
-            'message': f'Payroll calculated for {len(results)} employees',
-            'month': month,
-            'payroll': results
-        }), 200
-        
+        audit_log('PAYROLL_CALCULATED', user, {'month': key, 'employees_processed': len(done)})
+        note = '' if today > last else ' The month is not over, so days after today are not counted yet.'
+        return jsonify({'message': f'Payroll calculated for {len(done)} employees.{note}', 'month': key, 'employees': len(done),
+                        'net_total': sum(p['pay']['nNetPay'] for p in done), 'warnings': warnings}), 200
     except Exception as e:
+        conn.rollback()
         logger.error(f"Calculate payroll error: {e}")
-        return jsonify({'error': f'Failed to calculate payroll: {str(e)}'}), 500
+        return jsonify({'error': 'Failed to calculate payroll. Nothing was changed.'}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/api/hr/payroll/status', methods=['PUT'])
+@jwt_required()
+def set_payroll_status():
+    """Mark a calculated month as final, or reopen it"""
+    if get_jwt().get('role', '') not in ('HR', 'Admin', 'MD'):
+        return jsonify({'error': 'Unauthorized'}), 403
+    body, user = request.get_json(silent=True) or {}, get_jwt_identity()
+    ym, status = _payroll_month(body.get('month')), body.get('status')
+    if not ym or status not in ('Draft', 'Final'):
+        return jsonify({'error': 'Month and status (Draft or Final) are required'}), 400
+    if status == 'Final' and ym >= (datetime.now().year, datetime.now().month):
+        return jsonify({'error': 'The month is not over yet'}), 400
+    conn = get_db_connection()
+    if not conn:
+        return jsonify({'error': 'Database connection failed'}), 500
+    try:
+        cur = conn.cursor()
+        if _payroll_run(cur, *ym)['source'] != 'hrms':
+            return jsonify({'error': 'Only a month calculated here can be changed'}), 409
+        key = f'{ym[0]}-{ym[1]:02d}'
+        cur.execute("UPDATE payroll_runs SET status = ?, finalized_by = ?, finalized_at = CASE WHEN ? = 'Final' THEN GETDATE() END WHERE month = ?",
+                    (status, user if status == 'Final' else None, status, key))
+        audit_log('PAYROLL_' + status.upper(), user, {'month': key})
+        return jsonify({'message': f'Payroll for {key} is now ' + ('final.' if status == 'Final' else 'open again.')}), 200
+    except Exception as e:
+        logger.error(f"Payroll status error: {e}")
+        return jsonify({'error': 'Failed to update the payroll status'}), 500
+    finally:
+        conn.close()
 
 
 @app.route('/api/hr/payroll', methods=['GET'])
@@ -6954,21 +7146,23 @@ def get_payroll_list():
                 e.vCategory as category,
                 s.nMonth_id as month_num,
                 s.nYear as year,
-                s.nDaySal as basic_salary,
+                s.nFixedSal as basic_salary,
+                s.nDaySal as day_salary,
                 s.nGrossPay as gross_salary,
                 s.nAllowance as allowances,
                 s.nOTPay as overtime_pay,
                 s.nPF as pf_deduction,
                 s.nESI as esi_deduction,
                 s.nProTax as professional_tax,
-                s.nDeduction as total_deductions,
+                s.nTotDedtn as total_deductions,
                 s.nNetPay as net_pay,
-                s.nPrDys as present_days,
+                ISNULL(m.nX + ISNULL(m.nHH, 0) + ISNULL(m.nEL, 0), s.nPrDys) as present_days,
                 s.nLOPDays as lop_days,
                 s.nOTHours as ot_hours,
                 s.nTDays as total_days
             FROM ESalary s
             LEFT JOIN Eview e ON s.nEmp_id = e.nEmp_id
+            LEFT JOIN EMonthDays m ON m.nEmp_id = s.nEmp_id AND m.nDateLog_id = s.nDateLog_id
             WHERE s.nMonth_id = ? AND s.nYear = ? AND s.nNetPay > 0
         """
         
@@ -6988,8 +7182,8 @@ def get_payroll_list():
         # Format payroll data for frontend with all fields
         payroll = []
         for row in payroll_raw:
-            day_salary = float(row['basic_salary'] or 0)
-            monthly_basic = day_salary * 26
+            day_salary = float(row['day_salary'] or 0)
+            monthly_basic = float(row['basic_salary'] or 0)
             payroll.append({
                 'id': row['id'],
                 'employee_id': str(row['employee_id']),
@@ -7006,7 +7200,7 @@ def get_payroll_list():
                 'pf_deduction': float(row['pf_deduction'] or 0),
                 'esi_deduction': float(row['esi_deduction'] or 0),
                 'professional_tax': float(row['professional_tax'] or 0),
-                'deductions': float(row['total_deductions'] or 0),
+                'deductions': float(row['gross_salary'] or 0) - float(row['net_pay'] or 0) if not row['total_deductions'] else float(row['total_deductions']),
                 'net_pay': float(row['net_pay'] or 0),
                 'present_days': float(row['present_days'] or 0),
                 'lop_days': float(row['lop_days'] or 0),
@@ -7019,10 +7213,10 @@ def get_payroll_list():
         summary_query = """
             SELECT 
                 COUNT(*) as total_employees,
-                SUM(s.nDaySal * 26) as total_basic,
+                SUM(s.nFixedSal) as total_basic,
                 SUM(s.nAllowance) as total_allowances,
                 SUM(s.nOTPay) as total_overtime,
-                SUM(s.nDeduction) as total_deductions,
+                SUM(s.nTotDedtn) as total_deductions,
                 SUM(s.nNetPay) as total_net_pay
             FROM ESalary s
             LEFT JOIN Eview e ON s.nEmp_id = e.nEmp_id
@@ -7037,12 +7231,14 @@ def get_payroll_list():
         
         cursor.execute(summary_query, summary_params)
         summary = cursor.fetchone()
+        run = _payroll_run(cursor, year, month_num)
         
         conn.close()
         
         return jsonify({
             'month': month,
             'search': search,
+            'run': run,
             'payroll': payroll,
             'summary': {
                 'total_employees': summary['total_employees'] or 0,
@@ -7112,8 +7308,9 @@ def get_payslip(employee_id):
                 s.nGrossPay, s.nPFGrossPay, s.nESIGrossPay,
                 s.nAllowance, s.nOTPay, s.nDaySal,
                 s.nPF, s.nESI, s.nProTax, s.nDeduction, s.nNetPay,
-                s.nPrDys, s.nLOPDays, s.nOTHours, s.nTDays
-            FROM ESalary s 
+                s.nPrDys, s.nLOPDays, s.nOTHours, s.nTDays, s.nEarned, s.nFixedSal, s.nTotDedtn, s.nTDS, s.nMess, s.nMastery,
+                s.nSalAdv, s.nDress, m.nX, m.nHH, m.nEL, m.nSalDays
+            FROM ESalary s LEFT JOIN EMonthDays m ON m.nEmp_id = s.nEmp_id AND m.nDateLog_id = s.nDateLog_id
             WHERE s.nEmp_id = ? AND s.nMonth_id = ? AND s.nYear = ?
         """, (employee['nEmp_id'], month_num, year))
         payroll = cursor.fetchone()
@@ -7124,63 +7321,41 @@ def get_payslip(employee_id):
         
         conn.close()
         
-        # Calculate breakdown from actual eHR data
-        day_salary = float(payroll['nDaySal'] or 0)
-        gross_pay = float(payroll['nGrossPay'] or 0)
-        allowances = float(payroll['nAllowance'] or 0)
-        overtime_pay = float(payroll['nOTPay'] or 0)
-        pf = float(payroll['nPF'] or 0)
-        esi = float(payroll['nESI'] or 0)
-        pro_tax = float(payroll['nProTax'] or 0)
-        total_deductions = float(payroll['nDeduction'] or 0)
-        net_pay = float(payroll['nNetPay'] or 0)
-        present_days = float(payroll['nPrDys'] or 0)
-        lop_days = float(payroll['nLOPDays'] or 0)
-        ot_hours = float(payroll['nOTHours'] or 0)
-        total_days = float(payroll['nTDays'] or 26)
-        
-        # Calculate basic salary (day salary * 26 days)
-        basic_salary = day_salary * 26
-        
-        # For payslip breakdown, estimate HRA and other components
-        # (eHR combines them into allowances)
-        hra = basic_salary * 0.1  # Estimated
-        other_allowances = max(0, allowances - hra)
-        
+        val = lambda c: float(payroll[c] or 0)
+        earned = val('nEarned') or val('nGrossPay') - val('nOTPay') - val('nAllowance')
+        # Same split as the salary reports: 50 / 25 / 15 / 10 %, the last part takes the rounding
+        basic, hra, other = (payroll_engine.r0(earned * x) for x in (0.50, 0.25, 0.15))
+        earnings = [('Basic & DA', basic), ('HRA', hra), ('Other Allowance', other), ('Washing Allowance', earned - basic - hra - other),
+                    ('Overtime', val('nOTPay')), ('Additional Allowance', val('nAllowance'))]
+        deductions = [('Provident Fund', val('nPF')), ('ESI', val('nESI')), ('Professional Tax', val('nProTax')), ('Income Tax (TDS)', val('nTDS')),
+                      ('Canteen', val('nMess')), ('Room Rent', val('nMastery')), ('Salary Advance', val('nSalAdv')), ('Uniform', val('nDress'))]
+        total_deductions = val('nTotDedtn')
+        deductions.append(('Other Deductions', total_deductions - sum(a for _, a in deductions)))
+        lines = lambda rows, keep: [{'label': n, 'amount': round(a, 2)} for n, a in rows if n in keep or abs(a) >= 0.5]
         payslip = {
             'company_name': 'VES Engineering Services',
             'month': month,
             'generated_on': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+            'monthly_salary': val('nFixedSal'),
             'employee': {
                 'employee_id': str(employee['nEmpNo']),
                 'name': employee['vName'],
                 'department': employee['vDepartment'],
                 'designation': employee['vDesignation'],
                 'category': employee['vCategory'],
-                'date_of_joining': str(employee['DOJ']) if employee['DOJ'] else None
+                'date_of_joining': str(employee['DOJ'])[:10] if employee['DOJ'] else None
             },
             'attendance': {
-                'working_days': int(total_days),
-                'days_worked': round(present_days, 1),
-                'leave_days': 0,
-                'lop_days': round(lop_days, 1),
-                'ot_hours': round(ot_hours, 1)
+                'working_days': val('nSalDays') or val('nTDays') or 26,
+                'days_worked': round(val('nX') if payroll['nX'] is not None else val('nPrDys'), 1),
+                'holidays': round(val('nHH'), 1),
+                'leave_days': round(val('nEL'), 1),
+                'lop_days': round(val('nLOPDays'), 1),
+                'ot_hours': round(val('nOTHours'), 1)
             },
-            'earnings': {
-                'basic_salary': round(basic_salary, 2),
-                'hra': round(hra, 2),
-                'allowances': round(other_allowances, 2),
-                'overtime_pay': round(overtime_pay, 2),
-                'total_earnings': round(gross_pay, 2)
-            },
-            'deductions': {
-                'provident_fund': round(pf, 2),
-                'esi': round(esi, 2),
-                'professional_tax': round(pro_tax, 2),
-                'lop_deduction': 0,
-                'total_deductions': round(total_deductions, 2)
-            },
-            'net_pay': round(net_pay, 2)
+            'earnings': {'lines': lines(earnings, ('Basic & DA', 'HRA')), 'overtime_pay': val('nOTPay'), 'total_earnings': round(val('nGrossPay'), 2)},
+            'deductions': {'lines': lines(deductions, ('Provident Fund', 'ESI', 'Professional Tax')), 'total_deductions': round(total_deductions, 2)},
+            'net_pay': round(val('nNetPay'), 2)
         }
         
         return jsonify(payslip), 200
@@ -7250,7 +7425,7 @@ def get_my_payslip():
                 'employee_id': employee['employee_id'],
                 'name': employee['full_name'],
                 'department': employee['department'],
-                'designation': employee['designation']
+                'designation': employee['position']
             },
             'attendance': {
                 'days_worked': payroll['worked_days'],
@@ -7303,11 +7478,10 @@ def get_payslip_history():
             return jsonify({'error': 'Employee not found'}), 404
         
         cursor.execute("""
-            SELECT month, basic_salary, net_pay, processed_at
+            SELECT TOP 12 month, basic_salary, net_pay, processed_at
             FROM payroll 
             WHERE employee_id = ?
             ORDER BY month DESC
-            LIMIT 12
         """, (emp['employee_id'],))
         history = cursor.fetchall()
         conn.close()
@@ -7408,13 +7582,13 @@ def get_hr_meal_report():
             SELECT 
                 mt.id,
                 mt.employee_id,
-                u.name,
+                u.full_name AS name,
                 u.employee_category,
                 mt.shift,
                 mt.meal_type,
                 mt.status,
                 mt.generated_at,
-                mt.used_at
+                mt.redeemed_at AS used_at
             FROM meal_tokens mt
             JOIN users u ON mt.employee_id = u.employee_id
             WHERE mt.token_date = ?
@@ -7460,7 +7634,7 @@ def generate_meal_token():
         
         # Get user details
         cursor.execute("""
-            SELECT employee_id, employee_category, shift, name 
+            SELECT employee_id, employee_category, shift, full_name AS name 
             FROM users WHERE username = ?
         """, (username,))
         user = cursor.fetchone()
@@ -7503,7 +7677,7 @@ def generate_meal_token():
         
         cursor.execute("""
             INSERT INTO meal_tokens (employee_id, token_date, shift, meal_type, status, generated_at)
-            VALUES (?, ?, ?, ?, 'Issued', datetime('now'))
+            VALUES (?, ?, ?, ?, 'Issued', GETDATE())
         """, (employee_id, today, shift, meal_type))
         
         conn.commit()
@@ -7570,7 +7744,7 @@ def mark_token_used(token_id):
         # Mark as used
         cursor.execute("""
             UPDATE meal_tokens 
-            SET status = 'Used', used_at = datetime('now')
+            SET status = 'Used', redeemed_at = GETDATE()
             WHERE id = ?
         """, (token_id,))
         
@@ -7656,9 +7830,9 @@ def update_settings():
             
             cursor.execute("""
                 UPDATE system_settings 
-                SET setting_value = ?, updated_by = ?, updated_at = datetime('now')
+                SET setting_value = ?, updated_at = GETDATE()
                 WHERE setting_key = ?
-            """, (value, username, key))
+            """, (value, key))
         
         conn.commit()
         conn.close()
@@ -8389,7 +8563,7 @@ def employee_shift_handler(employee_id):
             from engine.Db_connection import get_ehr_db_connection, get_db_connection
             
             claims = get_jwt()
-            if claims.get('role') not in ['HR', 'Admin']:
+            if claims.get('role') not in HR_ROLES:
                 return jsonify({'error': 'Access denied. HR or Admin role required.'}), 403
             
             data = request.get_json()
@@ -9216,6 +9390,9 @@ def update_appraisal(appraisal_id):
             updates.append("before_salary = ?"); params.append(float(d['before_salary']))
         if 'after_salary' in d:
             updates.append("after_salary = ?"); params.append(float(d['after_salary']))
+        elif 'appraisal_pct' in d or 'before_salary' in d:
+            updates.append("after_salary = ?")
+            params.append(round(float(d.get('before_salary', row['before_salary'])) * (1 + float(d.get('appraisal_pct', row['appraisal_pct']))), 2))
 
         if not updates:
             conn.close()
@@ -9308,35 +9485,36 @@ def delete_appraisal(appraisal_id):
 
 # ============== FULL & FINAL SETTLEMENT ==============
 
+MONTHLY_SALARY_SQL = """
+    SELECT e.vEmpNo AS emp, COALESCE(NULLIF(CAST(ec.nGross AS FLOAT), 0),
+        (SELECT TOP 1 CAST(es.nSal AS FLOAT) FROM ESalary es WHERE es.nEmp_id = e.nEmp_id AND es.RLive = 1 AND es.nSal > 0
+         ORDER BY es.nYear DESC, es.nMonth_id DESC), 0) AS gross
+    FROM Employee e JOIN EmployeeCompany ec ON ec.nEmp_id = e.nEmp_id AND ec.RLive = 1
+"""
+
+
 def _ff_latest_monthly_gross(cursor, employee_id):
-    """Return the most recent month's nGrossPay from ESalary for the employee.
-       Falls back to 0 if no salary record exists yet."""
-    cursor.execute("""
-        SELECT TOP 1 ISNULL(es.nGrossPay, 0) AS monthly_gross
-        FROM ESalary es
-        JOIN Employee e ON e.nEmp_id = es.nEmp_id
-        WHERE e.vEmpNo = ? AND es.RLive = 1
-        ORDER BY es.nYear DESC, es.nMonth_id DESC
-    """, (str(employee_id),))
+    """Full monthly salary: the one on file, else the monthly rate in the last
+    payroll. Not the pay of one month, which depends on days worked and overtime."""
+    cursor.execute(MONTHLY_SALARY_SQL + " WHERE e.vEmpNo = ?", (str(employee_id),))
     row = cursor.fetchone()
-    return float(row['monthly_gross']) if row else 0.0
+    return float(row['gross'] or 0) if row else 0.0
 
 
-def _ff_days_worked_in_month(cursor, employee_id, year, month):
-    """Count present-ish days in attendance for the given month.
-       Present/WFH = 1, Half Day = 0.5, Late = 1."""
-    cursor.execute("""
-        SELECT
-          SUM(CASE
-                WHEN LOWER(status) IN ('present','late','wfh') THEN 1.0
-                WHEN LOWER(status) = 'half day' THEN 0.5
-                ELSE 0
-              END) AS days
-        FROM attendance
-        WHERE employee_id = ? AND YEAR(date) = ? AND MONTH(date) = ?
-    """, (str(employee_id), int(year), int(month)))
-    row = cursor.fetchone()
-    return float(row['days'] or 0)
+def _ff_days_worked_in_month(cursor, employee_id, year, month, last_day=None):
+    """Days worked in the month up to the last working date, from the punches
+    and HR's corrections. Half day = 0.5."""
+    import calendar
+    first = f'{year}-{month:02d}-01'
+    end = str(last_day or f'{year}-{month:02d}-{calendar.monthrange(year, month)[1]:02d}')[:10]
+    days = 0.0
+    for rec in get_live_attendance_days(first, end, str(employee_id)).values():
+        status = str(rec['status'] or '').lower().replace('-', ' ')
+        if status == 'half day':
+            days += 0.5
+        elif status not in ('absent', 'leave'):
+            days += 1
+    return days
 
 
 def _ff_bonus_breakdown(cursor, employee_id, hire_date, last_working_date):
@@ -9445,9 +9623,9 @@ def _ff_unused_el(cursor, employee_id, year=None):
     cursor.execute("""
         SELECT TOP 1 ISNULL(el_available, 0) AS el_available
         FROM leave_balances
-        WHERE employee_id = ?
+        WHERE employee_id = ? AND leave_year <= ?
         ORDER BY leave_year DESC
-    """, (str(employee_id),))
+    """, (str(employee_id), year))
     row = cursor.fetchone()
     return float(row['el_available'] or 0) if row else 0.0
 
@@ -9500,7 +9678,7 @@ def compute_ff_settlement(employee_id):
 
         # 1. Pending Salary
         monthly_gross = _ff_latest_monthly_gross(cur, employee_id)
-        days_worked = _ff_days_worked_in_month(cur, employee_id, lwd.year, lwd.month)
+        days_worked = _ff_days_worked_in_month(cur, employee_id, lwd.year, lwd.month, lwd)
         pending_salary = round((monthly_gross / 26.0) * days_worked, 2) if monthly_gross else 0.0
 
         # 2. Pending Bonus breakdown
@@ -10492,8 +10670,10 @@ def get_regularisation_roster():
         rows = cur.fetchall()
         conn.close()
 
+        live = get_live_attendance_days(date, date)
         roster = []
         for r in rows:
+            day = live.get((str(r['employee_id']).strip(), date), {})
             roster.append({
                 'employee_id': r['employee_id'],
                 'full_name': r['full_name'],
@@ -10501,10 +10681,10 @@ def get_regularisation_roster():
                 'position': r['position'] or '',
                 'category': r['employee_category'] or '',
                 'attendance_id': r['att_id'],
-                'clock_in': str(r['clock_in']) if r['clock_in'] else None,
-                'clock_out': str(r['clock_out']) if r['clock_out'] else None,
-                'status': r['status'] if r['status'] else 'No Record',
-                'hours_worked': float(r['hours_worked']) if r['hours_worked'] else None,
+                'clock_in': day.get('clock_in'),
+                'clock_out': day.get('clock_out'),
+                'status': day.get('status') or 'No Record',
+                'hours_worked': day.get('hours_worked') or None,
             })
 
         return jsonify({'date': date, 'roster': roster, 'count': len(roster)}), 200
@@ -10630,7 +10810,7 @@ def apply_attendance_regularisation():
                 ci = dt.strptime(corrected_clock_in, '%H:%M')
                 co = dt.strptime(corrected_clock_out, '%H:%M')
                 diff = (co - ci).total_seconds() / 3600
-                corrected_hours = round(max(0, diff), 2)
+                corrected_hours = round(diff % 24, 2)
             except ValueError:
                 pass
 
@@ -10822,8 +11002,8 @@ def save_ot_entries():
                     if not emp_id:
                         continue
 
-                    # Get nEmpNo from eHR Employee table
-                    ehr_cursor.execute("SELECT nEmpNo FROM Employee WHERE vEmpNo = ?", (str(emp_id),))
+                    # EOvertime links by the internal nEmp_id
+                    ehr_cursor.execute("SELECT nEmp_id FROM Employee WHERE vEmpNo = ?", (str(emp_id),))
                     ehr_emp = ehr_cursor.fetchone()
                     if not ehr_emp:
                         continue
@@ -11355,14 +11535,11 @@ def get_salary_reports():
                     ISNULL(sp.other, 0) AS OA,
                     ISNULL(sp.spl, 0) AS WA,
                     ISNULL(ed.nSalDays, 0) AS Mdays,
-                    ISNULL(es.nPrDys, 0) AS Present,
+                    ISNULL(ed.nX, 0) AS Present,
                     ISNULL(ed.nEL, 0) AS EL,
                     ISNULL(ed.nHH, 0) AS HH,
                     ISNULL(es.nLOPDays, 0) AS [LOP Days],
-                    CASE WHEN ISNULL(ed.nSalDays, 0) > 0
-                              AND ISNULL(es.nPrDys, 0) + ISNULL(ed.nEL, 0) + ISNULL(ed.nHH, 0) > ed.nSalDays
-                         THEN ed.nSalDays
-                         ELSE ISNULL(es.nPrDys, 0) + ISNULL(ed.nEL, 0) + ISNULL(ed.nHH, 0) END AS [P Days],
+                    ISNULL(ed.nX, 0) + ISNULL(ed.nEL, 0) + ISNULL(ed.nHH, 0) AS [P Days],
                     -- Earned split as per the client's PF Calculation Model (12-12-2026):
                     -- Month Earned = ROUND(Fixed / 26 * P Days); components = ROUND(Earned * 50/25/15/10 %)
                     ROUND(ISNULL(es.nEarned, 0) * 0.50, 0) AS [E BA & DA],
@@ -11548,13 +11725,13 @@ def get_statutory_reports():
                     ROUND(SUM(ROUND(
                         CASE WHEN ISNULL(es.nPFGrossPay, 0) > {EPS_WAGE_CEILING} THEN {EPS_WAGE_CEILING}.0 ELSE ISNULL(es.nPFGrossPay, 0) END * 0.0833
                     , 0)), 0) AS [EPS 8.33pct],
-                    ROUND(SUM(ISNULL(es.nPF_F, 0) - ROUND(
+                    ROUND(SUM(ISNULL(es.nPF, 0) - ROUND(
                         CASE WHEN ISNULL(es.nPFGrossPay, 0) > {EPS_WAGE_CEILING} THEN {EPS_WAGE_CEILING}.0 ELSE ISNULL(es.nPFGrossPay, 0) END * 0.0833
                     , 0)), 0) AS [Employer EPF (12pct - EPS)],
                     ROUND(SUM(ISNULL(es.nPF_A, 0)), 0) AS [PF Admin],
-                    ROUND(SUM(ISNULL(es.nPF_S, 0)), 0) AS [EDLI],
+                    ROUND(SUM(ISNULL(es.nPF_E, 0)), 0) AS [EDLI],
                     ROUND(SUM(ISNULL(es.nVPF, 0)), 0) AS [VPF],
-                    ROUND(SUM(ISNULL(es.nPF, 0)) + SUM(ISNULL(es.nPF_F, 0)), 0) AS [Total PF Contribution]
+                    ROUND(SUM(ISNULL(es.nPF, 0)) * 2, 0) AS [Total PF Contribution]
                 FROM ESalary es
                 INNER JOIN Eview ev ON es.nEmp_id = ev.nEmp_id
                 WHERE es.nMonth_id = {month} AND es.nYear = {year}
@@ -11648,7 +11825,7 @@ def get_statutory_reports():
 # ============================================================
 DEFAULT_DEDUCTION_TYPES = [
     # code, name, calc_type, description, sort
-    ('PF', 'Provident Fund (PF)', 'auto', '12% of PF salary (Basic & DA + OA, capped at 15,000) when PF is applicable', 1),
+    ('PF', 'Provident Fund (PF)', 'auto', '12% of PF salary (Basic & DA, capped at 25,000) when PF is applicable', 1),
     ('ESI', 'ESI', 'auto', '0.75% of ESI salary when gross is up to 21,000 and ESI is applicable', 2),
     ('PT', 'Professional Tax', 'fixed', 'Monthly professional tax', 3),
     ('TDS', 'Income Tax (TDS)', 'fixed', 'Monthly income tax deducted at source', 4),
@@ -11677,6 +11854,14 @@ def ensure_client_review_schema():
             "IF COL_LENGTH('dbo.users','district') IS NULL ALTER TABLE dbo.users ADD district NVARCHAR(100) NULL",
             "IF COL_LENGTH('dbo.users','el_entitlement') IS NULL ALTER TABLE dbo.users ADD el_entitlement DECIMAL(6,1) NULL",
             "IF COL_LENGTH('dbo.users','notice_period_days') IS NULL ALTER TABLE dbo.users ADD notice_period_days INT NULL",
+            # columns this code uses that some production databases do not have yet
+            "IF COL_LENGTH('dbo.EAddress','LandMark') IS NULL BEGIN ALTER TABLE dbo.EAddress ADD LandMark NVARCHAR(500) NULL; IF COL_LENGTH('dbo.EAddress','vLandMark') IS NOT NULL EXEC('UPDATE dbo.EAddress SET LandMark = vLandMark'); END",
+            "IF COL_LENGTH('dbo.EAddress','nState_id') IS NULL BEGIN ALTER TABLE dbo.EAddress ADD nState_id INT NULL; IF COL_LENGTH('dbo.EAddress','nRegion_id') IS NOT NULL EXEC('UPDATE dbo.EAddress SET nState_id = nRegion_id'); END",
+            "IF COL_LENGTH('dbo.EAddress','IsHostel') IS NULL ALTER TABLE dbo.EAddress ADD IsHostel INT NULL",
+            "IF COL_LENGTH('dbo.EProofNos','D') IS NULL ALTER TABLE dbo.EProofNos ADD D DATETIME NULL DEFAULT GETDATE()",
+            "IF COL_LENGTH('dbo.EProofNos','U') IS NULL ALTER TABLE dbo.EProofNos ADD U INT NULL",
+            "IF COL_LENGTH('dbo.EContact','D') IS NULL ALTER TABLE dbo.EContact ADD D DATETIME NULL DEFAULT GETDATE()",
+            "IF COL_LENGTH('dbo.EContact','U') IS NULL ALTER TABLE dbo.EContact ADD U INT NULL",
             "IF COL_LENGTH('dbo.EAddress','vDistrict') IS NULL ALTER TABLE dbo.EAddress ADD vDistrict NVARCHAR(100) NULL",
             # 12-12-2026 feedback: College / University are typed - allow full names
             "IF COL_LENGTH('dbo.Colleges','vCollege') < 400 ALTER TABLE dbo.Colleges ALTER COLUMN vCollege NVARCHAR(200) NULL",
@@ -11699,6 +11884,16 @@ def ensure_client_review_schema():
                    amount DECIMAL(12,2) NOT NULL DEFAULT 0, updated_by NVARCHAR(100) NULL,
                    updated_at DATETIME2(0) DEFAULT GETDATE(),
                    CONSTRAINT uq_emp_deduction UNIQUE (employee_id, deduction_code))""",
+            """IF OBJECT_ID('dbo.payroll_runs','U') IS NULL
+               CREATE TABLE dbo.payroll_runs (month NVARCHAR(7) NOT NULL PRIMARY KEY, status NVARCHAR(10) NOT NULL,
+                   processed_by NVARCHAR(100) NULL, processed_at DATETIME2(0) NULL, finalized_by NVARCHAR(100) NULL, finalized_at DATETIME2(0) NULL)""",
+            """IF OBJECT_ID('dbo.custom_requests','U') IS NULL
+               CREATE TABLE dbo.custom_requests (
+                   id INT IDENTITY(1,1) PRIMARY KEY, employee_id NVARCHAR(50) NOT NULL,
+                   request_type NVARCHAR(50) NOT NULL, subject NVARCHAR(200) NOT NULL,
+                   description NVARCHAR(MAX) NULL, status NVARCHAR(20) NOT NULL DEFAULT 'Pending',
+                   hr_remarks NVARCHAR(500) NULL, reviewed_by NVARCHAR(100) NULL,
+                   created_at DATETIME2(0) DEFAULT GETDATE(), updated_at DATETIME2(0) NULL)""",
             """IF OBJECT_ID('dbo.employee_exits','U') IS NULL
                CREATE TABLE dbo.employee_exits (
                    id INT IDENTITY(1,1) PRIMARY KEY, employee_id NVARCHAR(50) NOT NULL,
@@ -11720,6 +11915,9 @@ def ensure_client_review_schema():
             cur.execute("""IF NOT EXISTS (SELECT 1 FROM deduction_types WHERE code = ?)
                            INSERT INTO deduction_types (code, name, calc_type, description, sort_order)
                            VALUES (?, ?, ?, ?, ?)""", (code, code, name, calc, desc, sort))
+        for key, value, text in (('payroll_professional_tax', '209', 'Professional tax per month for staff with PF'), ('payroll_lwf', '20', 'Labour welfare fund, December')):
+            cur.execute("""IF NOT EXISTS (SELECT 1 FROM system_settings WHERE setting_key = ?)
+                           INSERT INTO system_settings (setting_key, setting_value, description) VALUES (?, ?, ?)""", (key, key, value, text))
         for meal, rate in DEFAULT_MEAL_RATES.items():
             key = f"meal_rate_{meal.lower()}"
             cur.execute("""IF NOT EXISTS (SELECT 1 FROM system_settings WHERE setting_key = ?)
@@ -11735,8 +11933,157 @@ def ensure_client_review_schema():
 ensure_client_review_schema()
 
 
+@app.route('/api/admin/audit-logs', methods=['GET'])
+@jwt_required()
+def list_audit_logs():
+    """Recent activity for the admin page"""
+    if get_jwt().get('role') not in ('Admin', 'MD'):
+        return jsonify({'error': 'Unauthorized'}), 403
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT TOP 50 id, user_id, action, details, timestamp FROM audit_logs ORDER BY id DESC")
+        return jsonify({'logs': [{'id': r['id'], 'user': r['user_id'], 'action': r['action'], 'details': (r['details'] or '')[:200],
+                                  'timestamp': str(r['timestamp'])[:19],
+                                  'level': 'warning' if 'FAILED' in (r['action'] or '') else 'success'} for r in cur.fetchall()]}), 200
+    except Exception as e:
+        logger.error(f"Audit log list error: {e}")
+        return jsonify({'error': 'Failed to load the activity list'}), 500
+    finally:
+        conn.close()
+
+
 def _hr_only():
     return get_jwt().get('role', '') in ('HR', 'Admin', 'MD')
+
+
+CUSTOM_REQUEST_TYPES = ('Equipment Request', 'Software Access', 'Training Request', 'Workspace Change', 'Other')
+
+
+@app.route('/api/custom-requests', methods=['GET', 'POST'])
+@jwt_required()
+def my_custom_requests():
+    """An employee sends a request to HR and sees the answers"""
+    conn = get_db_connection()
+    if not conn:
+        return jsonify({'error': 'Database connection failed'}), 500
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT employee_id FROM users WHERE username = ?", (get_jwt_identity(),))
+        emp = cur.fetchone()['employee_id']
+        if request.method == 'POST':
+            body = request.get_json(silent=True) or {}
+            kind, subject = str(body.get('request_type') or ''), str(body.get('subject') or '').strip()
+            if kind not in CUSTOM_REQUEST_TYPES:
+                return jsonify({'error': 'Please choose a request type'}), 400
+            if not subject or len(subject) > 200:
+                return jsonify({'error': 'Please enter a subject of up to 200 characters'}), 400
+            cur.execute("INSERT INTO custom_requests (employee_id, request_type, subject, description) VALUES (?, ?, ?, ?)",
+                        (emp, kind, subject, str(body.get('description') or '').strip()[:4000]))
+            conn.commit()
+            return jsonify({'message': 'Request sent to HR'}), 201
+        cur.execute("SELECT id, request_type, subject, description, status, hr_remarks, created_at FROM custom_requests WHERE employee_id = ? ORDER BY id DESC", (emp,))
+        return jsonify({'requests': [dict(r, created_at=str(r['created_at'])[:16]) for r in cur.fetchall()]}), 200
+    except Exception as e:
+        logger.error(f"Custom request error: {e}")
+        return jsonify({'error': 'Failed to process the request'}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/api/hr/custom-requests', methods=['GET'])
+@app.route('/api/hr/custom-requests/<int:req_id>', methods=['PUT'])
+@jwt_required()
+def hr_custom_requests(req_id=None):
+    if not _hr_only():
+        return jsonify({'error': 'Unauthorized'}), 403
+    conn = get_db_connection()
+    if not conn:
+        return jsonify({'error': 'Database connection failed'}), 500
+    try:
+        cur = conn.cursor()
+        if request.method == 'PUT':
+            body = request.get_json(silent=True) or {}
+            if body.get('status') not in ('Approved', 'Rejected', 'Completed'):
+                return jsonify({'error': 'Status must be Approved, Rejected or Completed'}), 400
+            cur.execute("UPDATE custom_requests SET status = ?, hr_remarks = ?, reviewed_by = ?, updated_at = GETDATE() OUTPUT INSERTED.id AS id WHERE id = ?",
+                        (body['status'], str(body.get('remarks') or '').strip()[:500], get_jwt_identity(), req_id))
+            if not cur.fetchone():
+                return jsonify({'error': 'Request not found'}), 404
+            conn.commit()
+            return jsonify({'message': 'Request updated'}), 200
+        cur.execute("""SELECT c.id, c.employee_id, u.full_name, u.department, c.request_type, c.subject, c.description,
+                              c.status, c.hr_remarks, c.created_at
+                       FROM custom_requests c LEFT JOIN users u ON u.employee_id = c.employee_id
+                       ORDER BY CASE WHEN c.status = 'Pending' THEN 0 ELSE 1 END, c.id DESC""")
+        return jsonify({'requests': [dict(r, created_at=str(r['created_at'])[:16]) for r in cur.fetchall()]}), 200
+    except Exception as e:
+        logger.error(f"HR custom request error: {e}")
+        return jsonify({'error': 'Failed to process the request'}), 500
+    finally:
+        conn.close()
+
+
+@app.route('/api/hr/designation-list', methods=['GET', 'POST'])
+@app.route('/api/hr/designation-list/<int:desig_id>', methods=['PUT', 'DELETE'])
+@jwt_required()
+def manage_designations(desig_id=None):
+    """Manage Designations screen: the same list the employee form uses"""
+    if not _hr_only():
+        return jsonify({'error': 'Unauthorized'}), 403
+    conn = get_db_connection()
+    if not conn:
+        return jsonify({'error': 'Database connection failed'}), 500
+    try:
+        cur = conn.cursor()
+        if request.method == 'GET':
+            cur.execute("""SELECT d.nDesig_id AS id, d.vDesignation AS name, d.nDept_id AS department_id, p.vDepartment AS department,
+                                  (SELECT COUNT(*) FROM Eview e JOIN users u ON u.employee_id = e.vEmpNo AND u.is_active = 1
+                                   WHERE e.nDesig_id = d.nDesig_id) AS employees
+                           FROM Designation d LEFT JOIN Department p ON p.nDept_id = d.nDept_id
+                           WHERE d.Live = 1 ORDER BY p.vDepartment, d.vDesignation""")
+            return jsonify({'designations': [dict(r) for r in cur.fetchall()]}), 200
+        if desig_id is not None:
+            cur.execute("SELECT vDesignation AS name FROM Designation WHERE nDesig_id = ? AND Live = 1", (desig_id,))
+            row = cur.fetchone()
+            if not row:
+                return jsonify({'error': 'Designation not found'}), 404
+            if row['name'].strip().lower() == 'others':
+                return jsonify({'error': "'Others' is needed by the employee form and cannot be changed"}), 400
+        if request.method == 'DELETE':
+            cur.execute("SELECT COUNT(*) AS n FROM Eview e JOIN users u ON u.employee_id = e.vEmpNo AND u.is_active = 1 WHERE e.nDesig_id = ?", (desig_id,))
+            n = cur.fetchone()['n']
+            if n:
+                return jsonify({'error': f'{n} employee(s) have this designation. Change them first.'}), 400
+            cur.execute("UPDATE Designation SET Live = 0 WHERE nDesig_id = ?", (desig_id,))
+            conn.commit()
+            return jsonify({'message': 'Designation removed'}), 200
+        body = request.get_json(silent=True) or {}
+        name = re.sub(r'\s+', ' ', str(body.get('name') or '').strip())
+        dept = str(body.get('department_id') or '').strip()
+        if not 2 <= len(name) <= 50:
+            return jsonify({'error': 'Please enter a designation name of 2 to 50 characters'}), 400
+        cur.execute("SELECT nDept_id FROM Department WHERE nDept_id = ? AND Live = 1", (int(dept) if dept.isdigit() else 0,))
+        if not cur.fetchone():
+            return jsonify({'error': 'Please choose a department'}), 400
+        cur.execute("SELECT nDesig_id FROM Designation WHERE Live = 1 AND LOWER(LTRIM(RTRIM(vDesignation))) = LOWER(?) AND nDesig_id <> ?", (name, desig_id or 0))
+        if cur.fetchone():
+            return jsonify({'error': 'This designation already exists'}), 409
+        if request.method == 'POST':
+            new_id = _get_or_create_master(cur, 'designation', 'nDesig_id', 'vDesignation', name,
+                                           {'vShort': name[:10], 'nLevel': 1, 'nDept_id': int(dept)})
+            cur.execute("UPDATE Designation SET nDept_id = ? WHERE nDesig_id = ?", (int(dept), new_id))
+            conn.commit()
+            return jsonify({'message': 'Designation added', 'id': new_id}), 201
+        cur.execute("UPDATE Designation SET vDesignation = ?, nDept_id = ? WHERE nDesig_id = ?", (name, int(dept), desig_id))
+        cur.execute("UPDATE users SET position = ? WHERE employee_id IN (SELECT vEmpNo FROM Eview WHERE nDesig_id = ?)", (name, desig_id))
+        conn.commit()
+        return jsonify({'message': 'Designation updated'}), 200
+    except Exception as e:
+        logger.error(f"Manage designations error: {e}")
+        return jsonify({'error': 'Failed to save the designation'}), 500
+    finally:
+        conn.close()
 
 
 def _json_safe(v):
@@ -11893,6 +12240,9 @@ def deductions_summary():
     cur.execute(q, params)
     emps = cur.fetchall()
     fixed = _employee_deduction_rows(cur)
+    cur.execute("SELECT setting_value FROM system_settings WHERE setting_key = 'payroll_professional_tax'")
+    pt_row = cur.fetchone()
+    pt_default = float(pt_row['setting_value'] or 0) if pt_row else 209.0
     conn.close()
     rows, totals = [], {t['code']: 0.0 for t in types}
     totals.update({'gross': 0.0, 'total': 0.0, 'net': 0.0})
@@ -11910,7 +12260,7 @@ def deductions_summary():
                 vals[code] = float(s['esi_deduction']) if e['esi_applicable'] else 0.0
             else:
                 f = fixed.get(str(e['employee_id']), {}).get(code)
-                vals[code] = f['amount'] if f and f['enabled'] else 0.0
+                vals[code] = f['amount'] if f and f['enabled'] else (pt_default if code == 'PT' and not f and e['pf_applicable'] else 0.0)
             totals[code] += vals[code]
         total = sum(vals.values())
         totals['gross'] += gross

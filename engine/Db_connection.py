@@ -3,7 +3,7 @@
 # ============================================================
 # This handles SQL Server connections with dict-like row access
 # ============================================================
-import sqlite3, os
+import sqlite3, os, re
 from engine.logger_engine import *
 import pyodbc
 from dotenv import load_dotenv
@@ -11,19 +11,33 @@ from dotenv import load_dotenv
 CHECKINOUT_DB_PATH = os.path.join(os.path.dirname(__file__), 'CheckInOut_DB.db')
 DATABASE_PATH = os.path.join(os.path.dirname(__file__), 'ves_hrms.db')
 
-# SQL Server connection string
+# SQL Server connection settings.
 # Both the local app data (former ves_hrms tables) and the master/payroll
-# data (former eHR tables) now live in gla_hr_master after the consolidation
-# migration in /migrations.
-SQLSERVER_CONN_STR = (
-    "DRIVER={SQL Server};"
-    "SERVER=.\\SQLEXPRESS;"
-    "DATABASE=gla_hr_master;"
-    "UID=sa;"
-    "PWD=Ehr@123;"
-    "Trusted_Connection=yes;"
-    "TrustServerCertificate=yes;"
-)
+# data (former eHR tables) live in one main database after the consolidation
+# migration in /migrations. The values below can be overridden in .env:
+#   HRMS_SQL_SERVER      SQL Server name        (default .\\SQLEXPRESS)
+#   HRMS_MAIN_DB         main HR database       (default gla_hr_master)
+#   HRMS_PUNCH_DB        attendance database    (default etimetracklite1)
+#   HRMS_SQL_AUTH        "windows" = log in as the Windows user, no password
+#   HRMS_PUNCH_READONLY  1 = refuse any write to the attendance database
+load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), '.env'))
+SQL_SERVER = os.getenv('HRMS_SQL_SERVER', '.\\SQLEXPRESS')
+MAIN_DB = os.getenv('HRMS_MAIN_DB', 'gla_hr_master')
+PUNCH_DB = os.getenv('HRMS_PUNCH_DB', 'etimetracklite1')
+WINDOWS_AUTH = os.getenv('HRMS_SQL_AUTH', '').strip().lower() == 'windows'
+PUNCH_READONLY = os.getenv('HRMS_PUNCH_READONLY', '0').strip() == '1'
+
+
+def build_conn_str(database):
+    """Connection string for one database, using the settings above."""
+    auth = "Trusted_Connection=yes;" if WINDOWS_AUTH else "UID=sa;PWD=Ehr@123;"
+    return ("DRIVER={SQL Server};"
+            f"SERVER={SQL_SERVER};DATABASE={database};{auth}")
+
+
+SQLSERVER_CONN_STR = build_conn_str(MAIN_DB)
+if not WINDOWS_AUTH:
+    SQLSERVER_CONN_STR += "Trusted_Connection=yes;TrustServerCertificate=yes;"
 
 
 class DictRow(dict):
@@ -94,6 +108,17 @@ class DictCursor:
         self._cursor.close()
 
 
+class ReadOnlyCursor(DictCursor):
+    """Cursor that only accepts SELECT statements (live attendance database)"""
+    def execute(self, sql, params=None):
+        text = re.sub(r'--[^\n]*|/\*.*?\*/', ' ', sql, flags=re.S)
+        text = re.sub(r"'(?:[^']|'')*'", "''", text)
+        if (not re.match(r'\s*(SELECT|WITH)\b', text, re.I)
+                or re.search(r'\b(INSERT|UPDATE|DELETE|MERGE|INTO|EXEC|EXECUTE|CREATE|ALTER|DROP|TRUNCATE)\b', text, re.I)):
+            raise PermissionError('The attendance database is read-only for this application')
+        return super().execute(sql, params)
+
+
 class DictConnection:
     """Wrapper connection that returns DictCursor for dict-like row access"""
     def __init__(self, conn):
@@ -110,6 +135,12 @@ class DictConnection:
         
     def rollback(self):
         self._conn.rollback()
+
+
+class ReadOnlyConnection(DictConnection):
+    """Connection whose cursors refuse writes"""
+    def cursor(self):
+        return ReadOnlyCursor(self._conn.cursor())
 
 
 def clear_all_sessions_on_startup():
@@ -142,16 +173,10 @@ def get_checkinout_db_connection():
     Used for reading punch/attendance data from DeviceLogs_MM_YYYY tables
     """
     try:
-        conn_str = (
-            "DRIVER={SQL Server};"
-            "SERVER=.\\SQLEXPRESS;"
-            "DATABASE=etimetracklite1;"
-            "UID=sa;"
-            "PWD=Ehr@123;"
-        )
+        conn_str = build_conn_str(PUNCH_DB)
         connection = pyodbc.connect(conn_str)
         log_db('CONNECT', 'etimetracklite1', 'etimetracklite1 connection established')
-        return DictConnection(connection)
+        return ReadOnlyConnection(connection) if PUNCH_READONLY else DictConnection(connection)
     except Exception as err:
         logger.error(f"etimetracklite1 connection error: {err}", extra={'user': '-', 'ip': '-', 'endpoint': 'checkinout_db_connect'})
         return None
@@ -166,13 +191,7 @@ def get_ehr_db_connection():
     Both this function and get_db_connection() now point at the same DB.
     """
     try:
-        conn_str = (
-            "DRIVER={SQL Server};"
-            "SERVER=.\\SQLEXPRESS;"
-            "DATABASE=gla_hr_master;"
-            "UID=sa;"
-            "PWD=Ehr@123;"
-        )
+        conn_str = build_conn_str(MAIN_DB)
         connection = pyodbc.connect(conn_str)
         log_db('CONNECT', 'gla_hr_master', 'gla_hr_master connection established (via ehr alias)')
         return DictConnection(connection)

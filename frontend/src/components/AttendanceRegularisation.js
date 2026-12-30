@@ -561,7 +561,7 @@ const AttendanceRegularisation = () => {
                                                     </td>
                                                     <td className="px-3 py-2 text-xs text-gray-600 max-w-xs truncate" title={r.reason}>{r.reason}</td>
                                                     <td className="px-3 py-2 text-xs text-gray-500">{r.applied_by}</td>
-                                                    <td className="px-3 py-2 text-xs text-gray-400">{new Date(r.created_at).toLocaleString()}</td>
+                                                    <td className="px-3 py-2 text-xs text-gray-400">{/^\d/.test(r.created_at || '') ? r.created_at.slice(0, 16) : '—'}</td>
                                                 </tr>
                                             ))
                                         )}
@@ -755,7 +755,7 @@ const AttendanceRegularisation = () => {
                                                         )}
                                                     </td>
                                                     <td className="px-3 py-2 text-xs text-gray-500">{ot.entered_by}</td>
-                                                    <td className="px-3 py-2 text-xs text-gray-400">{new Date(ot.created_at).toLocaleString()}</td>
+                                                    <td className="px-3 py-2 text-xs text-gray-400">{/^\d/.test(ot.created_at || '') ? ot.created_at.slice(0, 16) : '—'}</td>
                                                     <td className="px-3 py-2">
                                                         <button
                                                             onClick={() => handleDeleteOT(ot.id)}

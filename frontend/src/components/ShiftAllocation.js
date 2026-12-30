@@ -386,7 +386,7 @@ const ShiftAllocation = () => {
                                 <td className="px-4 py-3 text-sm text-gray-900">{emp.full_name}</td>
                                 <td className="px-4 py-3 text-sm text-gray-500">{emp.department || '-'}</td>
                                 <td className="px-4 py-3">
-                                    <span className={`px-2 py-1 text-xs rounded-full ${emp.employee_category === 'W001'
+                                    <span className={`px-2 py-1 text-xs rounded-full ${emp.employee_category === 'WorkMen'
                                             ? 'bg-orange-100 text-orange-800'
                                             : 'bg-blue-100 text-blue-800'
                                         }`}>
@@ -439,14 +439,14 @@ const ShiftAllocation = () => {
                         </div>
                         <div className="mb-4">
                             <p className="text-sm text-gray-600">Category:</p>
-                            <span className={`px-2 py-1 text-xs rounded-full ${selectedEmployee.employee_category === 'W001'
+                            <span className={`px-2 py-1 text-xs rounded-full ${selectedEmployee.employee_category === 'WorkMen'
                                     ? 'bg-orange-100 text-orange-800'
                                     : 'bg-blue-100 text-blue-800'
                                 }`}>
                                 {selectedEmployee.employee_category || 'N/A'}
                             </span>
-                            {selectedEmployee.employee_category === 'W001' && (
-                                <p className="text-xs text-orange-600 mt-1">* Worker category - OT hours will be calculated</p>
+                            {selectedEmployee.employee_category !== 'Management' && (
+                                <p className="text-xs text-orange-600 mt-1">* OT hours will be calculated</p>
                             )}
                         </div>
                         <div className="mb-4">
